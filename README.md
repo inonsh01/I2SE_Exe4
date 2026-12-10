@@ -87,7 +87,19 @@ leaving the track.
 Background research: [racing strategies](docs/research/racing-strategies.md) ·
 [simulator review](docs/research/simulator-review.md)
 
-## 6. Repository Structure
+## 6. Quick Start
+
+```bash
+pip install -r requirements.txt
+python tools/sim_drive.py                                    # drive the simulator with the keyboard
+python tools/sim_drive.py --track snake --style dark_mat     # another track
+python tools/sim_drive.py --mode gt-pilot --style random     # demo autopilot on a random track
+```
+
+Keys: `A`/`D` steer · `W`/`S` faster/slower · `C` center · `SPACE` stop · `R` reset · `Q` quit.
+Add `--record <folder>` to save the raw video, HUD video and CSV.
+
+## 7. Repository Structure
 
 > Planned layout. Folders are added as the work progresses.
 
@@ -109,14 +121,14 @@ I2SE_Exe4/
 └── recordings/            ← race videos, overlay videos and CSV logs
 ```
 
-## 7. Roadmap
+## 8. Roadmap
 
 | # | Task | Status |
 |---|---|---|
 | 1 | Repository + README: problem and scope | 🟡 in progress |
 | 2 | [SRS document](docs/SRS.md) | 🟡 draft |
 | 3 | [Technical review of related simulations](docs/research/simulator-review.md) | 🟡 draft |
-| 4 | Find or build the simulation | ⬜ (decided: our own Mat Simulator) |
+| 4 | Find or build the simulation | 🟡 first version in `sim/` (calibration pending) |
 | 5 | Control loop in simulation | ⬜ |
 | 6 | Overlay on real FPV video (lane center + Wheel/Speed) | ⬜ |
 | 7 | Training mechanism & benchmark (sim + real videos) | ⬜ |
@@ -125,7 +137,7 @@ I2SE_Exe4/
 | 10 | Recorded live demo in class | ⬜ |
 | 11 | Conclusions | ⬜ |
 
-## 8. Resources
+## 9. Resources
 
 - Assignment starter code (car connection): [naomital/my-car-control](https://github.com/naomital/my-car-control/tree/master)
 - Real FPV videos: provided in the course's shared Drive folder
