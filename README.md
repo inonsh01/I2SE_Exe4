@@ -104,6 +104,12 @@ python tools/race_sim.py --benchmark                         # all track styles,
 python tools/race_sim.py --benchmark --oracle                # controller alone, with perfect perception
 ```
 
+Overlay on a recorded FPV video (yellow line + Wheel/Speed, saved with the original and a CSV under `recordings/`):
+
+```bash
+python tools/overlay_video.py data/videos/5.mp4 --show
+```
+
 Keys: `A`/`D` steer · `W`/`S` faster/slower · `C` center · `SPACE` stop · `R` reset · `Q` quit.
 Add `--record <folder>` to save the raw video, HUD video and CSV.
 
@@ -138,7 +144,7 @@ I2SE_Exe4/
 | 3 | [Technical review of related simulations](docs/research/simulator-review.md) | 🟡 draft |
 | 4 | Find or build the simulation | 🟡 first version in `sim/` (calibration pending) |
 | 5 | Control loop in simulation | 🟡 first version (`control/controller.py`, `tools/race_sim.py`) |
-| 6 | Overlay on real FPV video (lane center + Wheel/Speed) | ⬜ |
+| 6 | Overlay on real FPV video (lane center + Wheel/Speed) | 🟡 first version (`tools/overlay_video.py`) |
 | 7 | Training mechanism & benchmark (sim + real videos) | ⬜ |
 | 8 | Testing strategy | ⬜ |
 | 9 | Races + recordings (video, overlay video, CSV) | ⬜ |

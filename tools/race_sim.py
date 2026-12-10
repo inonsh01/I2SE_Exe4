@@ -26,7 +26,8 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from control.controller import Controller  # noqa: E402
-from control.perception import Perception, TrackState, draw_line_overlay  # noqa: E402
+from control.overlay import draw_overlay  # noqa: E402
+from control.perception import Perception, TrackState  # noqa: E402
 from sim.camera import CameraParams  # noqa: E402
 from sim.simulator import SimCar, Simulator  # noqa: E402
 from sim.track import make_track  # noqa: E402
@@ -60,16 +61,8 @@ def oracle_state(sim) -> TrackState:
                       y_max_m=float(Y[m].max()) if m.any() else 0.0)
 
 
-def draw_overlay(frame, state, ctrl, perc):
-    """Assignment overlay: yellow line + Wheel % / Speed % (FR-O1), plus driving state."""
-    out = draw_line_overlay(frame.copy(), state, perc.cam)
-    green = (80, 240, 80)
-    h, w = out.shape[:2]
-    cv2.putText(out, f"Wheel: {ctrl.wheel:.0f}%", (w - 230, h - 70), cv2.FONT_HERSHEY_SIMPLEX, 0.9, green, 2, cv2.LINE_AA)
-    cv2.putText(out, f"Speed: {ctrl.speed:.0f}%", (w - 230, h - 35), cv2.FONT_HERSHEY_SIMPLEX, 0.9, green, 2, cv2.LINE_AA)
-    color = (255, 255, 255) if ctrl.state == Controller.NORMAL else (0, 165, 255)
-    cv2.putText(out, f"{ctrl.state}  conf={state.line_conf:.2f}", (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2, cv2.LINE_AA)
-    return out
+def draw_frame(frame, state, ctrl, perc):
+    return draw_overlay(frame, state, perc.cam, ctrl.wheel, ctrl.speed, ctrl.state)
 
 
 def race(track_name, style, seed, seconds, headless, record=None, verbose=True, oracle=False):
@@ -100,7 +93,7 @@ def race(track_name, style, seed, seconds, headless, record=None, verbose=True, 
             loop_ms.append(1000 * (time.perf_counter() - t0))
             states[ctrl.state] = states.get(ctrl.state, 0) + 1
             if writers or not headless:
-                over = draw_overlay(frame, st, ctrl, perc)
+                over = draw_frame(frame, st, ctrl, perc)
             if writers:
                 writers["raw"].write(frame)
                 writers["overlay"].write(over)
