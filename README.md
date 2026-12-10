@@ -111,7 +111,7 @@ I2SE_Exe4/
 |---|---|---|
 | 1 | Repository + README: problem and scope | 🟡 in progress |
 | 2 | [SRS document](docs/SRS.md) | 🟡 draft |
-| 3 | Technical review of related simulations | 🟡 draft |
+| 3 | [Technical review of related simulations](docs/research/simulator-review.md) | 🟡 draft |
 | 4 | Find or build the simulation | ⬜ (decided: our own Mat Simulator) |
 | 5 | Control loop in simulation | ⬜ |
 | 6 | Overlay on real FPV video (lane center + Wheel/Speed) | ⬜ |

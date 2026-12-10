@@ -108,6 +108,24 @@ with the real car.
 **Optional secondary**: Donkey Sim as a robustness test (3D scene, different
 look) – if our controller works there too, it is less likely to overfit.
 
+### Future extension: obstacles on the track
+Obstacles are out of scope now, but the choice must not block them later:
+
+- **In our simulator – sprites (billboards)**: each obstacle is a flat image
+  standing at a ground position. Project its base point into the camera, scale
+  by distance, draw far-to-near so closer objects hide farther ones. Collision
+  checks are trivial in the top-down view. Good enough for obstacles detected by
+  **color or shape**.
+- **Limit**: sprites give no real depth cues. If obstacle detection is later
+  based on **depth estimation** (e.g. Depth Anything, as hinted in the starter
+  repo), a 3D simulator (e.g. Donkey Sim / Unity) is needed.
+- **What we do now so it stays cheap**: (1) one frame-source interface, so a 3D
+  simulator can be swapped in without touching perception/control;
+  (2) an obstacle-layer extension point in the renderer (SRS FR-S7);
+  (3) validate on real videos with objects when available.
+
+→ The recommendation does not change.
+
 ### Calibration plan (sim ↔ real)
 1. Measure / estimate camera height, pitch and FOV by matching the mat's known
    geometry (lane width, dash length) in real frames.
