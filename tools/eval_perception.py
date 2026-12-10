@@ -10,6 +10,12 @@ Simulator metrics, per track style:
   - lateral error of the detected line at 10 cm and 25 cm ahead (vs true line)
   - share of frames within the SRS target (NFR-A1: 3% of image width at the
     bottom third, about 7 mm on the floor at 10 cm ahead)
+
+Debug image (debug.mp4 / samples.jpg): camera frame with the yellow line |
+bird's-eye view with: red = accepted dashes, white ring = dash not used by the
+line fit, small dots = rejected candidates (grey: too small, orange: wrong
+shape, cyan: too weak, green: not inside the car's road, pink: long streak
+that may only extend the line), blue / magenta = left / right edge.
 """
 
 from __future__ import annotations
@@ -47,6 +53,20 @@ def debug_tile(frame, state, perc):
         bev[~state.debug["road"] & perc.valid] = (bev[~state.debug["road"] & perc.valid] * 0.5).astype(np.uint8)
         bev[state.debug["dash_mask"]] = (0, 0, 255)
     res = perc.cfg.bev_res_m
+
+    def px(x, y):
+        return int(round((x - perc.xs[0]) / res)), int(round((perc.ys[0] - y) / res))
+
+    # Rejected marking candidates: size / shape / weak / ring (not inside the car's road).
+    for x, y, why in state.debug.get("rejected", []):
+        col = {"size": (128, 128, 128), "shape": (0, 160, 255), "weak": (255, 255, 0), "ring": (0, 255, 0),
+               "streak": (180, 105, 255)}[why]
+        cv2.circle(bev, px(x, y), 2, col, -1)
+    # Accepted dashes that the line fit rejected (outliers): white rings.
+    inl = state.debug.get("inliers")
+    for k, (x, y) in enumerate(state.dashes):
+        if inl is None or not inl[k]:
+            cv2.circle(bev, px(x, y), 5, (255, 255, 255), 1)
     if state.line_poly is not None:
         ys = perc.ys
         xs = np.polyval(state.line_poly, ys)

@@ -3,18 +3,24 @@
 Pipeline (per frame):
   1. Bird's-eye view (BEV): un-warp the floor in front of the car into a
      top-down grid in meters, using the camera model. Dashes get a constant
-     size and the road edges become parallel – much easier to reason about.
-  2. Road appearance: learned automatically from the first frames (the car
-     starts on the road), then slowly adapted. No hard-coded colors, so it
-     works on any track style (FR-P14).
-  3. Road mask: pixels that look like the road. Everything else is a marking
-     or the outside world.
-  4. Dashes: small non-road blobs of dash size that are surrounded by road on
-     all sides. Edge lines and curbs fail this test (they touch the outside),
-     and so does everything off the track. Works for bright-on-dark and
-     dark-on-bright lines alike (FR-P1, FR-P6).
-  5. Reference line: a robust (RANSAC) curve fit through the dash centers,
-     smoothed over time (FR-P2, FR-P7).
+     size and the road edges become parallel - much easier to reason about.
+  2. Road model (FR-P14, no hard-coded colors): the road color and whether
+     the markings are brighter or darker than the road. A candidate model is
+     taken from the floor right in front of the car, but it is accepted only
+     after it produced a confident dashed line in a few frames in a row - so
+     frames where the car is held by hand or is off the track are ignored.
+     If the dashed line is lost for a while, new candidates are tried again.
+  3. Road mask: pixels that look like the road.
+  4. Dashes: local-contrast blobs (top-hat / black-hat, so uneven lighting
+     does not matter) that are elongated, dash-sized, about as strong as the
+     dashes seen before, and surrounded by the car's own road. Edge lines and
+     curbs fail this test (too long / touch the outside), and so does
+     everything off the track. Works for bright-on-dark and dark-on-bright
+     lines alike (FR-P1, FR-P6).
+  5. Reference line: a robust (RANSAC) curve through the dash centers. A dash
+     supports a curve only if it also points along it, so arrow / chevron
+     markings next to the line cannot pull it away. Smoothed over time
+     (FR-P2, FR-P7).
   6. Edges: scan sideways from the line to the first non-road, non-dash pixel
      (FR-P3). If the dashes are not reliable, the line falls back to the
      middle between the edges (FR-P13).
@@ -41,26 +47,52 @@ class PerceptionConfig:
     # Bird's-eye view window and resolution.
     bev_x_m: tuple = (-0.35, 0.35)
     bev_y_m: tuple = (0.06, 0.80)
-    bev_res_m: float = 0.0025
-    # Self-calibration of the road appearance.
-    calib_frames: int = 8
+    bev_res_m: float = 0.002
+    # Road model (self-calibration).
+    calib_frames: int = 4           # frames (out of the last calib_window) with a clear dash line:
+    calib_window: int = 8
+    calib_min_conf: float = 0.6     # confident,
+    calib_min_contrast: float = 60.0  # high contrast (track paint; floor grain/specks are ~20-40),
+    calib_max_jump_m: float = 0.03  # and not jumping between frames
+    calib_max_spread: float = 15.0  # the floor sample must be this uniform (Lab units)
     road_tol_min: float = 18.0      # Lab color distance
     road_tol_max: float = 45.0
+    road_l_weight: float = 0.5      # brightness counts less than color (shadows, vignetting)
     road_adapt_rate: float = 0.02
+    recalib_after: int = 40         # frames without a dash line before new road models are tried
+    # Markings: local contrast against the surroundings (0-255 brightness units).
+    mark_kernel_m: float = 0.03     # wider than any dash, so the dash stands out of its background
+    contrast_min: float = 18.0
+    contrast_rel: float = 0.5       # a dash must be at least this fraction as strong as recent dashes
     # Dash shape (meters) and "surrounded by road" test.
-    dash_len_m: tuple = (0.008, 0.075)
-    dash_width_m: tuple = (0.003, 0.03)
+    dash_len_m: tuple = (0.008, 0.10)
+    dash_width_max_m: float = 0.02
+    dash_min_elong: float = 1.6     # length / width
     dash_ring_m: float = 0.008
     dash_ring_road_frac: float = 0.6
-    dash_max_y_m: float = 0.55       # farther dashes are too blurry to trust
+    dash_max_y_m: float = 0.55      # farther dashes are too blurry to trust
     # Line fit.
-    ransac_iters: int = 60
+    ransac_iters: int = 80
     inlier_m: float = 0.02
+    max_curv: float = 8.0           # 1/m: sharper than any real bend (radius 12 cm)
+    max_angle_deg: float = 30.0     # dash direction vs line direction
+    orient_max_y_m: float = 0.25    # ... checked only this close (farther dashes are smeared)
     min_dashes: int = 3
-    prior_gate_m: float = 0.04       # a new line far from the previous one needs strong evidence
-    smooth_alpha: float = 0.5        # weight of the new measurement
-    hold_frames: int = 8             # keep the last line this long when it disappears
-    lookahead_m: float = 0.30        # where curvature is reported
+    streak_bin_m: float = 0.02      # sampling step along a long streak that extends the line
+    solid_duty: float = 0.85        # painted fraction above which a "dash chain" is a solid line
+    solid_check_max_y_m: float = 0.30
+    solid_check_min_m: float = 0.08
+    prior_gate_m: float = 0.04      # a new line far from the previous one needs strong evidence
+    smooth_alpha: float = 0.5       # weight of the new measurement
+    hold_frames: int = 8            # keep the last line this long when it disappears
+    lookahead_m: float = 0.30       # where curvature is reported
+
+
+@dataclass
+class RoadModel:
+    lab: np.ndarray                 # road color (OpenCV 8-bit Lab)
+    tol: float                      # max color distance to count as road
+    bright_marks: bool              # markings brighter than the road?
 
 
 @dataclass
@@ -113,16 +145,30 @@ class Perception:
         u, v, vis = self.cam.ground_to_image(X, Y)
         self.map_u, self.map_v = u.astype(np.float32), v.astype(np.float32)
         self.valid = vis
+        k = int(round(c.mark_kernel_m / c.bev_res_m)) | 1
+        self._mark_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+        # Away from the BEV border, where the contrast filter sees only real image.
+        self._valid_inner = cv2.erode(vis.astype(np.uint8), self._mark_kernel).astype(bool)
         self._ring_px = max(2, int(round(c.dash_ring_m / c.bev_res_m)))
+        r = 2 * self._ring_px + 1
+        self._ring_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (r, r))
+        # Floor sample for a road-model candidate (right in front of the car).
+        self._calib_patch = vis & (Y > 0.07) & (Y < 0.20) & (np.abs(X) < 0.06)
+        # Where to look for the markings' polarity (wider: the car may be off-center).
+        self._polarity_win = self._valid_inner & (Y < 0.35) & (np.abs(X) < 0.15)
+        self._near = vis & (Y < 0.25) & (np.abs(X) < 0.10)
+        # Depth blur: one image row covers this many meters of floor at distance Y.
+        self._fx = self.cam.fx
         self.reset()
 
     def reset(self):
-        self.road_lab = None
-        self.road_tol = self.cfg.road_tol_min
-        self._calib_samples: list = []
+        self.model: RoadModel | None = None
+        self._calib_hits: list = []
         self._poly = None            # smoothed line, always degree 2
         self._missing = 0
+        self._no_dash = 0            # frames since the last confident dash line
         self._half_width = None      # learned road half-width (m)
+        self._dash_peak = None       # typical contrast of real dashes
 
     # -- helpers -------------------------------------------------------------
 
@@ -132,24 +178,42 @@ class Perception:
     def _row(self, y_m):
         return np.clip(np.round((self.ys[0] - y_m) / self.cfg.bev_res_m).astype(int), 0, len(self.ys) - 1)
 
-    def _calibrate(self, lab):
-        """Sample the road next to the center line, close to the car."""
-        X, Y = np.meshgrid(self.xs, self.ys)
-        patch = self.valid & (Y > 0.08) & (Y < 0.16) & (np.abs(X) > 0.02) & (np.abs(X) < 0.05)
-        self._calib_samples.append(lab[patch])
-        if len(self._calib_samples) >= self.cfg.calib_frames:
-            s = np.vstack(self._calib_samples)
-            self.road_lab = np.median(s, axis=0)
-            spread = np.median(np.linalg.norm(s - self.road_lab, axis=1))
-            self.road_tol = float(np.clip(4.0 * spread, self.cfg.road_tol_min, self.cfg.road_tol_max))
-            self._calib_samples = []
+    def _road_dist(self, labf, road_lab):
+        d = labf - road_lab
+        d[..., 0] *= self.cfg.road_l_weight
+        return np.sqrt((d * d).sum(axis=-1))
 
-    def _fit_line(self, pts):
+    def _contrast(self, L, bright, cache):
+        if bright not in cache:
+            op = cv2.MORPH_TOPHAT if bright else cv2.MORPH_BLACKHAT
+            con = cv2.morphologyEx(L, op, self._mark_kernel)
+            con[~self._valid_inner] = 0
+            cache[bright] = con
+        return cache[bright]
+
+    def _candidate_model(self, labf, L, cache):
+        """A road model guessed from the floor right in front of the car (or None)."""
+        c = self.cfg
+        s = labf[self._calib_patch]
+        if len(s) < 50:
+            return None
+        med = np.median(s, axis=0)
+        d = s - med
+        d[:, 0] *= c.road_l_weight
+        spread = float(np.median(np.sqrt((d * d).sum(axis=1))))
+        if spread > c.calib_max_spread:
+            return None
+        bright = (np.percentile(self._contrast(L, True, cache)[self._polarity_win], 99.5)
+                  > np.percentile(self._contrast(L, False, cache)[self._polarity_win], 99.5))
+        return RoadModel(med, float(np.clip(4.0 * spread, c.road_tol_min, c.road_tol_max)), bool(bright))
+
+    def _fit_line(self, pts, dirs, elong, prior):
         """Robust fit X(Y) through dash centers. Returns (poly, inlier_mask, rms).
 
-        Near dashes count more (sharper, more important). If a previous line
-        exists, candidates far from it are penalized, so a few stray blobs
-        cannot make the line jump."""
+        A dash supports a curve when it is close to it AND (if clearly
+        elongated) points along it. Near dashes count more (sharper, more
+        important). Candidates far from the previous line are penalized, so a
+        few stray blobs cannot make the line jump."""
         c = self.cfg
         n = len(pts)
         if n < c.min_dashes:
@@ -157,19 +221,35 @@ class Perception:
         rng = np.random.default_rng(0)
         X, Y = pts[:, 0], pts[:, 1]
         weight = 1.0 / (1.0 + Y / 0.2)
+        sin_max = np.sin(np.radians(c.max_angle_deg))
+        # Direction is trusted only for clearly elongated, near dashes (far ones are
+        # smeared along the viewing direction, which says nothing about the line).
+        oriented = (elong >= 2.0) & (Y < c.orient_max_y_m)
+
+        def support(poly):
+            t = np.polyval(np.polyder(poly), Y)
+            norm = np.sqrt(1 + t * t)
+            res = np.abs(np.polyval(poly, Y) - X) / norm      # ~distance across the line
+            sin = np.abs(t * dirs[:, 1] - dirs[:, 0]) / norm
+            return (res < c.inlier_m) & (~oriented | (sin < sin_max)), res
+
         best, best_key = None, None
-        for _ in range(c.ransac_iters):
-            idx = rng.choice(n, 3, replace=False)
-            if np.ptp(Y[idx]) < 0.05:
+        for it in range(c.ransac_iters):
+            # Alternate straight lines (2 dashes) and curves (3 dashes). Three points
+            # always fit some curve exactly, so on a tie the straight line wins.
+            k = 2 if it % 2 == 0 else 3
+            idx = rng.choice(n, k, replace=False)
+            if np.ptp(Y[idx]) < 0.01 or np.hypot(np.ptp(X[idx]), np.ptp(Y[idx])) < 0.02 * k:
                 continue
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                poly = np.polyfit(Y[idx], X[idx], 2)
-            res = np.abs(np.polyval(poly, Y) - X)
-            inl = res < c.inlier_m
-            score = float(weight[inl].sum())
-            if self._poly is not None:
-                dev = abs(np.polyval(poly, 0.15) - np.polyval(self._poly, 0.15))
+                poly = np.polyfit(Y[idx], X[idx], k - 1)
+            if k == 3 and abs(2 * poly[0]) > c.max_curv:
+                continue
+            inl, res = support(poly)
+            score = float(weight[inl].sum()) * (1.0 if k == 2 else 0.9)
+            if prior is not None:
+                dev = abs(np.polyval(poly, 0.15) - np.polyval(prior, 0.15))
                 if dev > c.prior_gate_m:
                     score *= 0.5
             key = (score, -res[inl].mean() if inl.any() else 0)
@@ -180,8 +260,135 @@ class Perception:
         Yi, Xi = Y[best], X[best]
         deg = 2 if (best.sum() >= 4 and np.ptp(Yi) > 0.15) else 1
         poly = np.polyfit(Yi, Xi, deg)
-        rms = float(np.sqrt(np.mean((np.polyval(poly, Yi) - Xi) ** 2)))
+        t = np.polyval(np.polyder(poly), Yi)
+        rms = float(np.sqrt(np.mean(((np.polyval(poly, Yi) - Xi) / np.sqrt(1 + t * t)) ** 2)))
         return np.pad(poly, (3 - len(poly), 0)), best, rms
+
+    def _is_solid(self, poly, pts, mask):
+        """Is the marking along the fitted line (near part, where dashes are sharp)
+        continuous? A dashed line is painted only about half of its length."""
+        c = self.cfg
+        y0, y1 = max(pts[:, 1].min(), self.ys[-1]), min(pts[:, 1].max(), c.solid_check_max_y_m)
+        if y1 - y0 < c.solid_check_min_m:
+            return False
+        ys = np.arange(y0, y1, c.bev_res_m)
+        cols, rows = self._col(np.polyval(poly, ys)), self._row(ys)
+        on = mask[rows, cols] | mask[rows, np.maximum(cols - 1, 0)] | mask[rows, np.minimum(cols + 1, mask.shape[1] - 1)]
+        return float(on.mean()) > c.solid_duty
+
+    def _line_conf(self, n_in, p, rms, poly):
+        """n_in dashes support the line; p = all supporting points (dashes + streak pieces)."""
+        span = float(np.hypot(np.ptp(p[:, 0]), np.ptp(p[:, 1])))   # length of line covered by data
+        # A line crossing in front of the car (> 45 deg) must be extrapolated a lot
+        # to reach the car, and a sharp bend there is not captured by X(Y): trust it less.
+        t = abs(float(np.polyval(np.polyder(poly), p[:, 1].mean())))
+        steep = 1.0 if t < 1 else 1.0 / t
+        return min(1.0, n_in / 4) * float(np.exp(-rms / 0.015)) * min(1.0, span / 0.20) * steep
+
+    def _detect(self, model, labf, L, cache, prior):
+        """Road mask + dashes + dash line for one road model."""
+        c = self.cfg
+        res = c.bev_res_m
+        road = (self._road_dist(labf, model.lab) < model.tol) & self.valid
+        road = cv2.morphologyEx(road.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(bool)
+
+        # The road the car is on: road regions touching the area right in front of it.
+        # Dashes must sit inside THIS road, not on another part of the track.
+        nr, rlab = cv2.connectedComponents(road.astype(np.uint8), connectivity=4)
+        seed = rlab[self._row(0.12):, self._col(np.array(-0.06)):self._col(np.array(0.06)) + 1]
+        ids, counts = np.unique(seed[seed > 0], return_counts=True)
+        keep = ids[counts > 20]
+        car_road = np.isin(rlab, keep) if len(keep) else road
+
+        # Marking candidates: local contrast in the markings' polarity.
+        con = self._contrast(L, model.bright_marks, cache)
+        peak_min = c.contrast_min if self._dash_peak is None else max(c.contrast_min, c.contrast_rel * self._dash_peak)
+        mask = (con >= max(c.contrast_min, 0.5 * peak_min)).astype(np.uint8)
+        mask[: self._row(c.dash_max_y_m + 0.05)] = 0
+        n, labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+
+        min_area = (c.dash_len_m[0] * 0.002) / res ** 2
+        H, W = mask.shape
+        pad = self._ring_px + 1
+        pts, dirs, elongs, peaks, ids_ok, rejected, streak = [], [], [], [], [], [], []
+        for i in range(1, n):
+            x0, y0, w, h, area = stats[i]
+            cx, cy = cents[i]
+            xm, ym = self.xs[0] + cx * res, self.ys[0] - cy * res
+            if area < min_area:
+                rejected.append((xm, ym, "size"))
+                continue
+            # One image row covers ~Y^2/(h*f) meters of floor: far dashes look longer.
+            smear = 2 * ym ** 2 / (c.camera.height_m * self._fx)
+            len_max = c.dash_len_m[1] + smear
+            xa, ya, xb, yb = max(0, x0 - pad), max(0, y0 - pad), min(W, x0 + w + pad), min(H, y0 + h + pad)
+            comp = (labels[ya:yb, xa:xb] == i)
+            m = cv2.moments(comp.astype(np.uint8), binaryImage=True)
+            cov = np.array([[m["mu20"], m["mu11"]], [m["mu11"], m["mu02"]]]) / max(m["m00"], 1)
+            ev, evec = np.linalg.eigh(cov)
+            width_m = np.sqrt(12 * max(ev[0], 0)) * res
+            length_m = max(np.sqrt(12 * max(ev[1], 0)) * res, res)
+            elong = length_m / max(width_m, res)
+            d = evec[:, 1]                       # major axis, BEV pixels (col, row)
+            d = np.array([d[0], -d[1]])          # -> ground (X, Y)
+            if length_m > len_max and width_m <= c.dash_width_max_m and abs(d[1]) > 0.7:
+                # A long thin streak, e.g. far dashes blurred together. Never a dash by
+                # itself, but it may extend a line found from the near dashes (below).
+                yy, xx = np.nonzero(comp)
+                gx, gy = self.xs[0] + (xa + xx) * res, self.ys[0] - (ya + yy) * res
+                ok = gy <= c.dash_max_y_m
+                b = np.floor(gy[ok] / c.streak_bin_m)
+                for bb in np.unique(b):
+                    streak.append((gx[ok][b == bb].mean(), gy[ok][b == bb].mean()))
+                rejected.append((xm, ym, "streak"))
+                continue
+            if ym > c.dash_max_y_m or not (c.dash_len_m[0] <= length_m <= len_max
+                                           and width_m <= c.dash_width_max_m and elong >= c.dash_min_elong):
+                rejected.append((xm, ym, "shape"))
+                continue
+            peak = float(con[ya:yb, xa:xb][comp].max())
+            if peak < peak_min:
+                rejected.append((xm, ym, "weak"))
+                continue
+            ring = cv2.dilate(comp.astype(np.uint8), self._ring_kernel).astype(bool) & ~comp
+            if ring.sum() == 0 or car_road[ya:yb, xa:xb][ring].mean() < c.dash_ring_road_frac:
+                rejected.append((xm, ym, "ring"))
+                continue
+            pts.append((xm, ym))
+            dirs.append(d if d[1] >= 0 else -d)
+            elongs.append(elong)
+            peaks.append(peak)
+            ids_ok.append(i)
+        pts = np.array(pts).reshape(-1, 2)
+        dirs = np.array(dirs).reshape(-1, 2)
+        elongs, peaks = np.array(elongs), np.array(peaks)
+        poly, inliers, rms = self._fit_line(pts, dirs, elongs, prior)
+        if poly is not None and self._is_solid(poly, pts[inliers], con >= 0.5 * np.median(peaks[inliers])):
+            # A solid line (edge line broken up by blur), not the dashed one: try without it.
+            keep = ~inliers
+            poly, inl2, rms = self._fit_line(pts[keep], dirs[keep], elongs[keep], prior)
+            if poly is not None:
+                inliers = np.zeros(len(pts), bool)
+                inliers[np.nonzero(keep)[0][inl2]] = True
+        conf, support = 0.0, np.zeros((0, 2))
+        if poly is not None:
+            support = pts[inliers]
+            streak = np.array(streak).reshape(-1, 2)
+            if len(streak):
+                # Extend the line with streak pieces that continue it farther ahead.
+                t = np.polyval(np.polyder(poly), streak[:, 1])
+                dist = np.abs(np.polyval(poly, streak[:, 1]) - streak[:, 0]) / np.sqrt(1 + t * t)
+                ext = streak[(dist < c.inlier_m) & (streak[:, 1] > support[:, 1].max() - 0.02)]
+                if len(ext) >= 2:
+                    support = np.vstack([support, ext])
+                    deg = 2 if np.ptp(support[:, 1]) > 0.15 else 1
+                    poly = np.pad(np.polyfit(support[:, 1], support[:, 0], deg), (2 - deg, 0))
+                    t = np.polyval(np.polyder(poly), support[:, 1])
+                    rms = float(np.sqrt(np.mean(((np.polyval(poly, support[:, 1]) - support[:, 0])
+                                                 / np.sqrt(1 + t * t)) ** 2)))
+            conf = self._line_conf(int(inliers.sum()), support, rms, poly)
+        return dict(road=road, car_road=car_road, labels=labels, ids=ids_ok, pts=pts, peaks=peaks,
+                    poly=poly, inliers=inliers, conf=conf, rejected=rejected, support=support)
 
     def _scan_edges(self, boundary, center_poly):
         """For several rows, walk left/right from the center to the first boundary pixel."""
@@ -226,93 +433,68 @@ class Perception:
         c = self.cfg
         if frame.shape[1] != c.camera.width or frame.shape[0] != c.camera.height:
             frame = cv2.resize(frame, (c.camera.width, c.camera.height), interpolation=cv2.INTER_AREA)
-        bev = cv2.remap(frame, self.map_u, self.map_v, cv2.INTER_LINEAR)
-        lab = cv2.cvtColor(cv2.GaussianBlur(bev, (3, 3), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+        bev = cv2.remap(frame, self.map_u, self.map_v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        lab8 = cv2.cvtColor(bev, cv2.COLOR_BGR2LAB)
+        L = np.ascontiguousarray(lab8[..., 0])
+        labf = cv2.GaussianBlur(lab8, (3, 3), 0).astype(np.float32)
+        cache: dict = {}
 
-        if self.road_lab is None:
-            self._calibrate(lab)
-            if self.road_lab is None:
-                return TrackState(None, 0.0, "none", None, None, 0.0, 0.0, True, 0.0,
-                                  debug={"bev": bev, "calibrating": True})
+        # 2. Road model: (re)calibrate when there is none or the dashes were lost for a while.
+        det = self._detect(self.model, labf, L, cache, self._poly) if self.model is not None else None
+        if det is None or (self._no_dash >= c.recalib_after and det["conf"] < 0.5):
+            cand = self._candidate_model(labf, L, cache)
+            cand_det = self._detect(cand, labf, L, cache, None) if cand is not None else None
+            # Accept only a clear dashed line that stays put over several frames
+            # (random floor specks can line up once, not frame after frame).
+            ok = (cand_det is not None and cand_det["conf"] >= c.calib_min_conf
+                  and int(cand_det["inliers"].sum()) >= 4
+                  and np.median(cand_det["peaks"][cand_det["inliers"]]) >= c.calib_min_contrast)
+            hits = [h for h in self._calib_hits if h is not None]
+            if ok and hits:
+                ok = abs(np.polyval(cand_det["poly"], 0.15) - np.polyval(hits[-1][1], 0.15)) < c.calib_max_jump_m
+            self._calib_hits = (self._calib_hits + [(cand, cand_det["poly"]) if ok else None])[-c.calib_window:]
+            hits = [h for h, _ in filter(None, self._calib_hits)]
+            if len(hits) >= c.calib_frames:
+                self.model = RoadModel(np.median([h.lab for h in hits], axis=0),
+                                       float(np.median([h.tol for h in hits])),
+                                       bool(np.median([h.bright_marks for h in hits]) > 0.5))
+                self._calib_hits, self._no_dash = [], 0
+                self._dash_peak = float(np.median(cand_det["peaks"][cand_det["inliers"]]))
+                det = cand_det
+        if det is None:
+            return TrackState(None, 0.0, "none", None, None, 0.0, 0.0, False, 0.0,
+                              debug={"bev": bev, "calibrating": True})
 
-        # 3. Road mask.
-        dist = np.linalg.norm(lab - self.road_lab, axis=2)
-        road = (dist < self.road_tol) & self.valid
-        road = cv2.morphologyEx(road.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(bool)
-        nonroad = (self.valid & ~road).astype(np.uint8)
-
-        # The road the car is on: road regions touching the area right in front of it.
-        # Dashes must sit inside THIS road, not on another part of the track.
-        nr, rlab = cv2.connectedComponents(road.astype(np.uint8), connectivity=4)
-        seed = rlab[self._row(0.12):, self._col(np.array(-0.06)):self._col(np.array(0.06)) + 1]
-        ids, counts = np.unique(seed[seed > 0], return_counts=True)
-        keep = ids[counts > 20]
-        car_road = np.isin(rlab, keep) if len(keep) else road
-
-        # Road visibility near the car.
-        near = self.valid.copy()
-        near[: self._row(0.25)] = False
-        near &= np.abs(self.xs)[None, :] < 0.10
-        road_frac = float(road[near].mean()) if near.any() else 0.0
-
-        # 4. Dashes.
-        n, labels, stats, cents = cv2.connectedComponentsWithStats(nonroad, connectivity=8)
-        res = c.bev_res_m
-        max_px = c.dash_len_m[1] / res
-        min_area = (c.dash_len_m[0] * c.dash_width_m[0]) / res ** 2
-        max_area = (c.dash_len_m[1] * c.dash_width_m[1]) / res ** 2
-        dash_ids, dash_pts = [], []
-        k = 2 * self._ring_px + 1
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
-        H, W = nonroad.shape
-        for i in range(1, n):
-            x0, y0, w, h, area = stats[i]
-            if area < min_area or area > max_area or max(w, h) > max_px * 1.2:
-                continue
-            pad = self._ring_px + 1
-            xa, ya, xb, yb = max(0, x0 - pad), max(0, y0 - pad), min(W, x0 + w + pad), min(H, y0 + h + pad)
-            comp = (labels[ya:yb, xa:xb] == i)
-            yy, xx = np.nonzero(comp)
-            if len(xx) >= 3:
-                cov = np.cov(np.stack([xx, yy]).astype(float))
-                ev = np.sqrt(np.maximum(np.linalg.eigvalsh(cov), 0)) * 4 * res  # ~full extent
-                width_m, length_m = ev[0], ev[1]
-            else:
-                width_m = length_m = 0.0
-            if not (c.dash_len_m[0] <= max(length_m, res) <= c.dash_len_m[1]
-                    and width_m <= c.dash_width_m[1]):
-                continue
-            ring = cv2.dilate(comp.astype(np.uint8), kernel).astype(bool) & ~comp
-            if ring.sum() == 0 or car_road[ya:yb, xa:xb][ring].mean() < c.dash_ring_road_frac:
-                continue
-            cx, cy = cents[i]
-            if self.ys[0] - cy * res > c.dash_max_y_m:
-                continue
-            dash_ids.append(i)
-            dash_pts.append((self.xs[0] + cx * res, self.ys[0] - cy * res))
-        dash_pts = np.array(dash_pts).reshape(-1, 2)
-        dash_mask = np.isin(labels, dash_ids) if dash_ids else np.zeros_like(road)
+        road, car_road = det["road"], det["car_road"]
+        dash_pts, inliers = det["pts"], det["inliers"]
+        dash_mask = np.isin(det["labels"], det["ids"]) if det["ids"] else np.zeros_like(road)
+        road_frac = float(road[self._near].mean())
 
         # 5. Line from dashes.
-        poly, inliers, rms = self._fit_line(dash_pts)
-        source, conf = "none", 0.0
-        if poly is not None:
-            n_in = int(inliers.sum())
-            span = float(np.ptp(dash_pts[inliers, 1]))
-            conf = min(1.0, n_in / 5) * float(np.exp(-rms / 0.015)) * min(1.0, span / 0.20)
-            source = "dashes"
+        poly, conf = det["poly"], det["conf"]
+        source = "dashes" if poly is not None else "none"
+        if conf >= 0.5:
+            self._no_dash = 0
+            pk = float(np.median(det["peaks"][inliers]))
+            self._dash_peak = pk if self._dash_peak is None else 0.9 * self._dash_peak + 0.1 * pk
+        else:
+            self._no_dash += 1
 
         # 6. Edges (scan around the dash line, or the previous line, or straight ahead).
-        boundary = (nonroad.astype(bool) & ~dash_mask)
+        nonroad = self.valid & ~road
+        boundary = nonroad & ~dash_mask
         scan_center = poly if poly is not None else self._poly
         lp, lc, rp, rc = self._scan_edges(boundary, scan_center)
         if lp is not None and rp is not None:
             hw = float(np.polyval(rp, 0.15) - np.polyval(lp, 0.15)) / 2
             if 0.03 < hw < 0.3:
                 self._half_width = hw if self._half_width is None else 0.9 * self._half_width + 0.1 * hw
-        if conf < 0.3:
+        if conf < 0.3 and road_frac > 0.3:
             e_poly, e_conf = None, 0.0
-            if lp is not None and rp is not None:
+            hw = None if lp is None or rp is None else float(np.polyval(rp - lp, 0.15)) / 2
+            hw_ok = hw is not None and (0.5 * self._half_width < hw < 1.5 * self._half_width
+                                        if self._half_width is not None else 0.03 < hw < 0.3)
+            if hw_ok:
                 e_poly, e_conf = (lp + rp) / 2, 0.6 * min(lc, rc)
             elif self._half_width is not None and (lp is not None or rp is not None):
                 e_poly = lp + [0, 0, self._half_width] if lp is not None else rp - [0, 0, self._half_width]
@@ -337,18 +519,20 @@ class Perception:
 
         # Slowly follow lighting changes using confident road pixels near the car.
         if road_frac > 0.5:
-            sample = lab[road & near]
+            sample = labf[road & self._near]
             if len(sample) > 50:
-                self.road_lab = (1 - c.road_adapt_rate) * self.road_lab + c.road_adapt_rate * sample.mean(axis=0)
+                m = self.model
+                m.lab = (1 - c.road_adapt_rate) * m.lab + c.road_adapt_rate * sample.mean(axis=0)
 
-        y_max = float(dash_pts[inliers, 1].max()) if (source == "dashes" and inliers is not None) else 0.4
+        y_max = float(det["support"][:, 1].max()) if source == "dashes" else 0.4
         return TrackState(
             line_poly=None if self._poly is None else self._poly.copy(),
             line_conf=float(conf), line_source=source,
             left_edge_poly=lp, right_edge_poly=rp, left_conf=lc, right_conf=rc,
             road_visible=road_frac > 0.3, road_conf=road_frac,
             dashes=dash_pts, y_max_m=y_max,
-            debug={"bev": bev, "road": road, "dash_mask": dash_mask, "boundary": boundary},
+            debug={"bev": bev, "road": road, "dash_mask": dash_mask, "boundary": boundary,
+                   "rejected": det["rejected"], "inliers": inliers},
         )
 
 

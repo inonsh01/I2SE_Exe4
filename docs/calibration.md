@@ -32,6 +32,26 @@ pixels on that row is `W = du·h / dv` (independent of the lens focal length `f`
 All lengths scale with the assumed camera height: if the real height is 5 cm,
 every length above grows by 5/4.5.
 
+## Check from perception (bird's-eye view of the real videos, Dec 2026)
+
+With the parameters above, straight road in the bird's-eye view (BEV) has
+parallel edges and a straight dash column on both tracks, so the camera model
+is good enough and was **not changed**. Remaining distortion comes from the car
+rolling/pitching and from mat wrinkles (frame-to-frame, not a fixed offset).
+
+Dash spacing (center to center) measured in the BEV on confident frames:
+
+| Track | Measured period | Estimate above (dash + gap) | Note |
+|---|---|---|---|
+| Dark mat | ~5.8 cm | 6.0 cm | dashes are ~3-5 cm long and thin (~3-4 mm), longer than the 2.2 cm estimate |
+| White board | ~4.2 cm | 5.1 cm | either the board dashes are denser or the camera height / FOV differ slightly |
+
+Far dashes (> ~30 cm ahead) blur into one continuous streak in the BEV, so
+perception uses them only to extend a line already found from the near dashes.
+Perception's dash size limits are wide (0.8-10 cm) so they do not depend on
+these numbers; the simulator's `dark_mat` dash length (2.2 cm) could be raised
+to ~4 cm once measured with a ruler.
+
 ## Still to measure on the real track and car
 
 1. Camera height above the floor.
