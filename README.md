@@ -96,6 +96,14 @@ python tools/sim_drive.py --track snake --style dark_mat     # another track
 python tools/sim_drive.py --mode gt-pilot --style random     # demo autopilot on a random track
 ```
 
+Autonomous race in the simulator (perception + controller, no human in the loop):
+
+```bash
+python tools/race_sim.py                                     # 60 s race with a window
+python tools/race_sim.py --benchmark                         # all track styles, summary table
+python tools/race_sim.py --benchmark --oracle                # controller alone, with perfect perception
+```
+
 Keys: `A`/`D` steer · `W`/`S` faster/slower · `C` center · `SPACE` stop · `R` reset · `Q` quit.
 Add `--record <folder>` to save the raw video, HUD video and CSV.
 
@@ -129,7 +137,7 @@ I2SE_Exe4/
 | 2 | [SRS document](docs/SRS.md) | 🟡 draft |
 | 3 | [Technical review of related simulations](docs/research/simulator-review.md) | 🟡 draft |
 | 4 | Find or build the simulation | 🟡 first version in `sim/` (calibration pending) |
-| 5 | Control loop in simulation | ⬜ |
+| 5 | Control loop in simulation | 🟡 first version (`control/controller.py`, `tools/race_sim.py`) |
 | 6 | Overlay on real FPV video (lane center + Wheel/Speed) | ⬜ |
 | 7 | Training mechanism & benchmark (sim + real videos) | ⬜ |
 | 8 | Testing strategy | ⬜ |
