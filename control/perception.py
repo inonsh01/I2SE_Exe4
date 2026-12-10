@@ -134,6 +134,18 @@ class TrackState:
         return float(d2 / (1 + d1 ** 2) ** 1.5)
 
 
+def _fit_poly(Y, X):
+    """Least-squares X(Y), degree by how much data there is: a line, a bend (2),
+    or an S-bend (3, needs many points over a long stretch). Always returned as
+    4 coefficients. Also returns the rms distance across the line."""
+    n, span = len(Y), float(np.ptp(Y))
+    deg = 3 if (n >= 6 and span > 0.30) else 2 if (n >= 4 and span > 0.15) else 1
+    poly = np.polyfit(Y, X, deg)
+    t = np.polyval(np.polyder(poly), Y)
+    rms = float(np.sqrt(np.mean(((np.polyval(poly, Y) - X) / np.sqrt(1 + t * t)) ** 2)))
+    return np.pad(poly, (4 - len(poly), 0)), rms
+
+
 class Perception:
     def __init__(self, config: PerceptionConfig | None = None):
         self.cfg = c = config or PerceptionConfig()
@@ -164,7 +176,7 @@ class Perception:
     def reset(self):
         self.model: RoadModel | None = None
         self._calib_hits: list = []
-        self._poly = None            # smoothed line, always degree 2
+        self._poly = None            # smoothed line, always 4 coefficients (degree <= 3)
         self._missing = 0
         self._no_dash = 0            # frames since the last confident dash line
         self._half_width = None      # learned road half-width (m)
@@ -257,12 +269,8 @@ class Perception:
                 best, best_key = inl, key
         if best is None or best.sum() < c.min_dashes:
             return None, None, None
-        Yi, Xi = Y[best], X[best]
-        deg = 2 if (best.sum() >= 4 and np.ptp(Yi) > 0.15) else 1
-        poly = np.polyfit(Yi, Xi, deg)
-        t = np.polyval(np.polyder(poly), Yi)
-        rms = float(np.sqrt(np.mean(((np.polyval(poly, Yi) - Xi) / np.sqrt(1 + t * t)) ** 2)))
-        return np.pad(poly, (3 - len(poly), 0)), best, rms
+        poly, rms = _fit_poly(Y[best], X[best])
+        return poly, best, rms
 
     def _is_solid(self, poly, pts, mask):
         """Is the marking along the fitted line (near part, where dashes are sharp)
@@ -292,12 +300,22 @@ class Perception:
         road = (self._road_dist(labf, model.lab) < model.tol) & self.valid
         road = cv2.morphologyEx(road.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(bool)
 
-        # The road the car is on: road regions touching the area right in front of it.
-        # Dashes must sit inside THIS road, not on another part of the track.
+        # The car's road: road regions on both sides of the line we are tracking (or,
+        # with no line yet, right in front of the car). Dashes must sit inside THIS
+        # road. Seeding from the line, not the car, matters on the white board: past
+        # an edge line the floor is just as white, and must not count as the road.
         nr, rlab = cv2.connectedComponents(road.astype(np.uint8), connectivity=4)
-        seed = rlab[self._row(0.12):, self._col(np.array(-0.06)):self._col(np.array(0.06)) + 1]
+        if prior is not None:
+            ys_s = np.arange(0.08, 0.22, 0.01)
+            rows, cols = self._row(ys_s), self._col(np.polyval(prior, ys_s))
+            off = int(round(0.012 / res))
+            seed = np.concatenate([rlab[rows, np.clip(cols + o, 0, rlab.shape[1] - 1)] for o in (-off, off)])
+            min_count = 3
+        else:
+            seed = rlab[self._row(0.12):, self._col(np.array(-0.06)):self._col(np.array(0.06)) + 1]
+            min_count = 20
         ids, counts = np.unique(seed[seed > 0], return_counts=True)
-        keep = ids[counts > 20]
+        keep = ids[counts >= min_count]
         car_road = np.isin(rlab, keep) if len(keep) else road
 
         # Marking candidates: local contrast in the markings' polarity.
@@ -381,11 +399,7 @@ class Perception:
                 ext = streak[(dist < c.inlier_m) & (streak[:, 1] > support[:, 1].max() - 0.02)]
                 if len(ext) >= 2:
                     support = np.vstack([support, ext])
-                    deg = 2 if np.ptp(support[:, 1]) > 0.15 else 1
-                    poly = np.pad(np.polyfit(support[:, 1], support[:, 0], deg), (2 - deg, 0))
-                    t = np.polyval(np.polyder(poly), support[:, 1])
-                    rms = float(np.sqrt(np.mean(((np.polyval(poly, support[:, 1]) - support[:, 0])
-                                                 / np.sqrt(1 + t * t)) ** 2)))
+                    poly, rms = _fit_poly(support[:, 1], support[:, 0])
             conf = self._line_conf(int(inliers.sum()), support, rms, poly)
         return dict(road=road, car_road=car_road, labels=labels, ids=ids_ok, pts=pts, peaks=peaks,
                     poly=poly, inliers=inliers, conf=conf, rejected=rejected, support=support)
@@ -421,7 +435,7 @@ class Perception:
             if inl.sum() < 4:
                 return None, 0.0
             poly = np.polyfit(p[inl, 1], p[inl, 0], 2 if inl.sum() >= 6 else 1)
-            return np.pad(poly, (3 - len(poly), 0)), float(min(1.0, inl.sum() / 10))
+            return np.pad(poly, (4 - len(poly), 0)), float(min(1.0, inl.sum() / 10))
 
         lp, lc = fit(left)
         rp, rc = fit(right)
@@ -497,7 +511,7 @@ class Perception:
             if hw_ok:
                 e_poly, e_conf = (lp + rp) / 2, 0.6 * min(lc, rc)
             elif self._half_width is not None and (lp is not None or rp is not None):
-                e_poly = lp + [0, 0, self._half_width] if lp is not None else rp - [0, 0, self._half_width]
+                e_poly = lp + [0, 0, 0, self._half_width] if lp is not None else rp - [0, 0, 0, self._half_width]
                 e_conf = 0.4 * (lc if lp is not None else rc)
             if e_poly is not None and e_conf > conf:   # only if the edges are more trustworthy
                 poly, conf, source = e_poly, e_conf, "edges"
@@ -529,7 +543,7 @@ class Perception:
             line_poly=None if self._poly is None else self._poly.copy(),
             line_conf=float(conf), line_source=source,
             left_edge_poly=lp, right_edge_poly=rp, left_conf=lc, right_conf=rc,
-            road_visible=road_frac > 0.3, road_conf=road_frac,
+            road_visible=road_frac > 0.3 and self._no_dash < c.recalib_after, road_conf=road_frac,
             dashes=dash_pts, y_max_m=y_max,
             debug={"bev": bev, "road": road, "dash_mask": dash_mask, "boundary": boundary,
                    "rejected": det["rejected"], "inliers": inliers},
