@@ -1,7 +1,7 @@
 # Software Requirements Specification (SRS)
 ## The Amazing Race – Autonomous FPV RC Car
 
-Version 0.4 (draft) · Structure based on [Hebrew Wikipedia – SRS](https://he.wikipedia.org/wiki/SRS) (IEEE 830 style)
+Version 0.5 (draft) · Structure based on [Hebrew Wikipedia – SRS](https://he.wikipedia.org/wiki/SRS) (IEEE 830 style)
 
 ---
 
@@ -44,6 +44,12 @@ perception has the strictest requirements and the most tests, and is built first
 and black edge lines). The system must not be built for specific tracks: it
 adapts to any track that has a dashed center line and visible edges.
 
+**Autonomous racing, manual driving available:** the goal is that during a race
+the car drives fully autonomously – the human only starts, stops or triggers the
+emergency stop. Separately, the system offers a general manual driving mode,
+intended mainly for development and calibration (recording videos, measuring
+turning radius, speed and latency).
+
 ### 1.4 References
 Assignment Ex4 · Starter code [naomital/my-car-control](https://github.com/naomital/my-car-control/tree/master) ·
 [README](../README.md) · [Racing strategies](research/racing-strategies.md) · [Simulator review](research/simulator-review.md) · IEEE 830 / ISO 29148
@@ -81,6 +87,7 @@ command-sink interfaces, so perception and control never know which one is in us
 6. Show the overlay; record video, overlay video and CSV.
 7. Operate a race from a phone.
 8. Benchmark perception and driving automatically.
+9. Drive the car manually (mainly for development and calibration).
 
 ### 2.3 Users
 | User | Needs |
@@ -144,7 +151,7 @@ command-sink interfaces, so perception and control never know which one is in us
 | FR-S6 | Realism effects: blur, brightness, noise, compression, shake. | P1 |
 | FR-S7 | Extension point for obstacles. | P2 |
 
-### 3.4 Car interface, overlay, recordings, web app, benchmark
+### 3.4 Car interface, overlay, recordings, web app, benchmark, modes
 | ID | Requirement | P |
 |---|---|---|
 | FR-R1 | Read the car's RTSP video (newest frame) and send UDP commands at ~20 Hz (2.1). | P0 |
@@ -156,6 +163,9 @@ command-sink interfaces, so perception and control never know which one is in us
 | FR-W2 | Web page shows live overlay, Wheel %, Speed %, laps, lap time. | P1 |
 | FR-B1 | Simulator benchmark: laps in 60 s, lap times, off-track count, mean/max distance from line. | P0 |
 | FR-B2 | Perception benchmark on labeled real frames (3.5). | P0 |
+| FR-A1 | **Race mode is fully autonomous**: from start to stop, all steering and speed commands come from the controller; the human only starts, stops or triggers the emergency stop. | P0 |
+| FR-M1 | **Manual mode**: drive the car (or the simulator) from the keyboard, based on the starter code, mainly for development and calibration. | P1 |
+| FR-M2 | Manual runs are recorded in the same format as autonomous runs (video, overlay video, CSV), so they can be used for calibration and testing. | P1 |
 
 ### 3.5 Performance requirements
 > Initial targets; to be revised after measuring real videos and the real car.
@@ -203,7 +213,7 @@ benchmark) · `webapp/`.
 |---|---|---|
 | Real-time middle line + controls overlay | FR-P*, FR-O1, NFR-A*, NFR-T1 | Demo on real videos |
 | Simulation close to the real car | FR-S* | Side-by-side frames, FR-B1 |
-| Control loop, no human in the loop | FR-C*, 3.7 | Sim benchmark, live race |
+| Control loop, no human in the loop | FR-C*, FR-A1, 3.7 | Sim benchmark, live race |
 | Training & benchmark | FR-B1, FR-B2 | Benchmark reports |
 | Recordings (video, overlay, CSV) | FR-L1 | Files in `recordings/` |
 | Smartphone web app, KISS | FR-W*, 3.6 | Demo |
