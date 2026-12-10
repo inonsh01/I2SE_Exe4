@@ -12,8 +12,10 @@ the track in front of it. Our computer receives that video, decides **where to
 steer and how fast to drive**, and sends the commands back to the car, with
 **no human in the loop**.
 
-The track is a printed mat: a dark road with a **white dashed center line**,
-**red-white curbs** on the edges and a checkered start/finish line.
+The track is a flat surface with a **dashed center line** and visible **outer
+edges**. Its look changes between races: the course videos already show a dark
+mat with white dashes and red-white curbs, and a white board with black dashes
+and black edge lines. The system must adapt to **any** such track.
 
 **The challenge:** drive as many laps as possible in **1 minute** without
 leaving the track.
@@ -28,7 +30,7 @@ leaving the track.
 | 🎯 **Prerequisite 2** | A simulation close to the real car and video, with our controller driving it autonomously |
 
 **Definitions**
-- *Leaving the track* = crossing the track's outer edges (the red-white curbs).
+- *Leaving the track* = crossing the track's outer edges (curbs, solid edge lines, etc.).
   Crossing the dashed center line is allowed.
 - **Wheel %**: 0–100, where **50% = straight**, above 50 = right, below 50 = left.
 - **Speed %**: 0–100, forward only.
@@ -57,7 +59,8 @@ leaving the track.
   feed and send steering and throttle commands. No extra sensors.
 - **Camera only**: no speed sensor and no IMU, so everything is inferred from
   the image.
-- **Track may change** between races (it stays the same within one race).
+- **Track may change** between races: layout, colors and style (it stays the
+  same within one race).
 - **Real time**: commands are sent about 20 times per second over WiFi, so
   processing must keep up and latency matters.
 - **KISS & fun**: setup and usage must be simple enough for any student,
@@ -65,10 +68,11 @@ leaving the track.
 
 ## 5. Approach (in short)
 
-1. **Reference line**: detect the white dashed center line and fit a smooth
-   curve through it.
+1. **Reference line**: detect the dashed center line by contrast and pattern
+   (any color) and fit a smooth curve through it. At the start of each run,
+   learn the current track's look automatically – no hard-coded colors.
 2. **Racing line**: on straights, follow the reference line. In corners, cut
-   toward the inside (outside, apex, outside), always staying inside the curbs.
+   toward the inside (outside, apex, outside), always staying inside the track edges.
 3. **Steering**: Pure Pursuit, which steers toward a point a set distance ahead
    on the target path. The lookahead distance adapts to how sharp the corner is.
 4. **Speed**: fast on straights, slower before and in sharp corners.

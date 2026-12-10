@@ -16,7 +16,7 @@ assignment images:
 | Steering | byte `0x40`–`0xC0`, center `0x80` → maps to our **Wheel 0–100%** (50% = straight) |
 | Throttle | byte, `0x80` = stop, `>0x80` forward, `<0x80` backward → **Speed 0–100%** (forward only for us) |
 | Steering type | Ackermann (car-like), limited turning radius |
-| Track | flat printed mat: dark road, white dashed center line, red-white curbs, checkered start line |
+| Track | flat surface with a dashed center line and visible edges; **style varies**: dark mat / white dashes / red-white curbs, or white board / black dashes / black edge lines (course videos) |
 | Hardware | fixed – shared lecturer car, no extra sensors |
 
 Note: the starter code includes a backward throttle value (`0x76`), so reverse
@@ -68,8 +68,9 @@ Note: the starter code includes a backward throttle value (`0x76`), so reverse
 Idea: the track is a **flat printed mat**, so the camera view of it is exactly a
 **perspective warp (homography)** of a top-down photo of the mat.
 
-- **Track** = a top-down image of the mat (like the photo in the assignment).
-  New track ⇒ new image. ✅ C3
+- **Track** = any top-down image of a track (like the photo in the assignment).
+  New track ⇒ new image; synthetic tracks with random layouts and colors can be
+  generated to test that perception works on *any* track style. ✅ C3
 - **Camera** = virtual pinhole camera at the real height/pitch/FOV; render the
   ground with `cv2.warpPerspective`; above the horizon paste a background
   (e.g. blurred frame from a real video). ✅ C1

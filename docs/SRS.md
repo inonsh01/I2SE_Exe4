@@ -1,7 +1,7 @@
 # Software Requirements Specification (SRS)
 ## The Amazing Race – Autonomous FPV RC Car
 
-Version 0.3 (draft) · Structure based on [Hebrew Wikipedia – SRS](https://he.wikipedia.org/wiki/SRS) (IEEE 830 style)
+Version 0.4 (draft) · Structure based on [Hebrew Wikipedia – SRS](https://he.wikipedia.org/wiki/SRS) (IEEE 830 style)
 
 ---
 
@@ -14,8 +14,9 @@ document is the agreed basis for design, implementation, testing and acceptance.
 ### 1.1 Definitions
 | Term | Meaning |
 |---|---|
-| **Reference line** | The white dashed center line of the road, as detected |
-| **Track edges** | The red-white curbs; crossing them = leaving the track |
+| **Reference line** | The dashed center line of the road (any color), as detected |
+| **Track edges** | The outer boundaries of the road (curbs, solid lines, or road/background border); crossing them = leaving the track |
+| **Track style** | The visual look of a track: road, line and edge colors, materials, layout |
 | **Wheel %** | Steering 0–100; **50 = straight**, >50 right, <50 left |
 | **Speed %** | Throttle 0–100, forward only; 0 = stop |
 | **Perception** | Translates a frame into track data (the **track state**) |
@@ -37,6 +38,11 @@ simulator, shown as an overlay and logged.
 
 **Perception first:** a perfect controller cannot fix a wrong line, so
 perception has the strictest requirements and the most tests, and is built first.
+
+**Any track:** the course videos already show two very different tracks
+(dark mat with white dashes and red-white curbs; white board with black dashes
+and black edge lines). The system must not be built for specific tracks: it
+adapts to any track that has a dashed center line and visible edges.
 
 ### 1.4 References
 Assignment Ex4 · Starter code [naomital/my-car-control](https://github.com/naomital/my-car-control/tree/master) ·
@@ -85,11 +91,12 @@ command-sink interfaces, so perception and control never know which one is in us
 
 ### 2.4 Constraints, assumptions, dependencies
 - **Constraints:** fixed shared hardware, no added sensors · camera is the only
-  sensor · track may change between races · KISS (`pip install` + one command) ·
-  forward driving only.
-- **Assumptions:** flat mat with the same visual style (dark road, white dashed
-  line, red-white curbs, checkered start line) · indoor lighting that may vary ·
-  one car on the track at a time.
+  sensor · track may change between races: layout, colors and style · KISS
+  (`pip install` + one command) · forward driving only.
+- **Assumptions:** the track is flat, has a dashed center line that contrasts
+  with the road, and visible outer edges; everything else (colors, materials,
+  layout, start-line marking) may vary · indoor lighting that may vary · one car
+  on the track at a time.
 - **Dependencies:** car protocol as in the starter code · course-provided real FPV videos.
 
 ---
@@ -99,12 +106,14 @@ command-sink interfaces, so perception and control never know which one is in us
 ### 3.1 Perception (image → data) ⭐ highest priority
 | ID | Requirement | P |
 |---|---|---|
-| FR-P1 | Detect the white dashed center-line segments in every frame. | P0 |
+| FR-P1 | Detect the dashed center-line segments in every frame, **whatever their color** (bright on dark or dark on bright). | P0 |
 | FR-P2 | Fit one smooth reference line through the segments, filling the gaps. | P0 |
-| FR-P3 | Detect the left and right track edges when visible. | P0 |
+| FR-P3 | Detect the left and right track edges when visible, whatever their form (curbs, solid lines, road/background border). | P0 |
 | FR-P4 | Decide whether road is visible at all (on / off track). | P0 |
 | FR-P5 | Ignore everything above the horizon. | P0 |
-| FR-P6 | Never confuse curb stripes or other white marks with the center line. | P0 |
+| FR-P6 | Never confuse edge stripes or other marks with the center line. | P0 |
+| FR-P14 | **Track-agnostic**: no hard-coded colors. At the start of a run, learn the current track's style automatically from the first frames (road, line and edge appearance); an optional per-track profile in the config may override it. | P0 |
+| FR-P15 | Validate perception on every known track style and on simulated tracks with random colors and layouts. | P1 |
 | FR-P7 | Keep a stable line when dashes are missing, blurred or partly hidden; no frame-to-frame jumps. | P0 |
 | FR-P8 | Tolerate lighting changes, reflections, motion blur and compression artifacts. | P0 |
 | FR-P9 | Output a **track state** per frame: line points, lateral offset, heading angle, curvature ahead, edge positions, road-visible flag, start-line flag – **each with a confidence 0–1**. | P0 |
@@ -129,7 +138,8 @@ command-sink interfaces, so perception and control never know which one is in us
 | FR-S1 | Render FPV frames from a top-down mat image with a virtual camera matching the real one (height, pitch, FOV). | P0 |
 | FR-S2 | Car-like (kinematic bicycle) motion driven by Wheel % and Speed %. | P0 |
 | FR-S3 | Configurable latency, max speed, turning radius, frame rate, resolution. | P0 |
-| FR-S4 | New track = new mat image + small config file. | P0 |
+| FR-S4 | New track = any top-down track image + small config file. | P0 |
+| FR-S8 | Generate synthetic tracks with random layouts and colors, for robustness testing of FR-P14. | P1 |
 | FR-S5 | Ground truth: pose, distance from line, on/off track, laps, lap times. | P0 |
 | FR-S6 | Realism effects: blur, brightness, noise, compression, shake. | P1 |
 | FR-S7 | Extension point for obstacles. | P2 |
@@ -152,7 +162,7 @@ command-sink interfaces, so perception and control never know which one is in us
 
 | ID | Requirement |
 |---|---|
-| NFR-A1 ⭐ | Detected line within **3% of image width** of the true line (bottom third of frame) in **≥ 95%** of labeled frames. |
+| NFR-A1 ⭐ | Detected line within **3% of image width** of the true line (bottom third of frame) in **≥ 95%** of labeled frames – **for each known track style separately**. |
 | NFR-A2 ⭐ | Line detected in **≥ 98%** of frames where it is visible; false detections **≤ 1%**. |
 | NFR-A3 ⭐ | On/off-track decision correct in **≥ 99%** of frames; low confidence ⇒ clearly higher error. |
 | NFR-T1 | Perception + control **≤ 30 ms/frame** on a laptop CPU; frame → command **≤ 50 ms**; no growing delay. |

@@ -1,0 +1,7 @@
+# Large media (videos, recordings) - not tracked in git
+data/
+recordings/
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
