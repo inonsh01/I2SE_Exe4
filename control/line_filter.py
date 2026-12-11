@@ -30,8 +30,8 @@ from .perception import TrackState
 class LineFilterConfig:
     y_grid: tuple = (0.06, 0.60, 0.02)   # start, stop, step (m)
     meas_std_m: float = 0.004            # measurement noise at confidence 1
-    process_std_m: float = 0.002         # how much the line may "move" per frame beyond ego-motion
-    gate_m: float = 0.03                 # reject a measurement this far from the prediction (at Y=0.15)
+    process_std_m: float = 0.005         # how much the line may "move" per frame beyond ego-motion
+    gate_m: float = 0.05                 # reject a measurement this far from the prediction (at Y=0.15)
     gate_frames: int = 4                 # ...unless this many frames in a row agree on it
     conf_decay: float = 0.85             # confidence per frame without an accepted measurement
     # Motion model (estimates, see docs/calibration.md).
@@ -40,6 +40,8 @@ class LineFilterConfig:
     max_steer_deg: float = 30.0
     max_speed_mps: float = 1.2
     speed_tau_s: float = 0.25
+    latency_s: float = 0.10              # a command reaches the car this much later...
+    steer_tau_s: float = 0.08            # ...and the wheels turn with this lag
 
 
 class LineFilter:
@@ -55,15 +57,23 @@ class LineFilter:
         self.y_valid = 0.0               # filtered line is supported up to this Y
         self.conf = 0.0
         self.v_est = 0.0
+        self.delta_est = 0.0
+        self._cmds = []                  # recent (wheel, speed) commands, to model the latency
         self._rejected = 0
 
     # --- 1. predict -------------------------------------------------------------------------
     def _ego_motion(self, wheel: float, speed: float, dt: float):
         c = self.cfg
+        # The car is still executing the command sent `latency` ago, with steering/motor lag.
+        self._cmds.append((wheel, speed))
+        n = int(round(c.latency_s / dt))
+        self._cmds = self._cmds[-(n + 1):]
+        wheel, speed = self._cmds[0]
         self.v_est += (speed / 100 * c.max_speed_mps - self.v_est) * min(1.0, dt / c.speed_tau_s)
+        target = np.radians((wheel - 50) / 50 * c.max_steer_deg)
+        self.delta_est += (target - self.delta_est) * min(1.0, dt / c.steer_tau_s)
         d = self.v_est * dt
-        delta = np.radians((wheel - 50) / 50 * c.max_steer_deg)
-        yaw = d * np.tan(delta) / c.wheelbase_m              # + = turned right
+        yaw = d * np.tan(self.delta_est) / c.wheelbase_m     # + = turned right
         return d, yaw
 
     def _predict(self, d: float, yaw: float):
