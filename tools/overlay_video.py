@@ -74,7 +74,7 @@ def process(path, out_root, max_width, debug, show):
             states[ctrl.state] = states.get(ctrl.state, 0) + 1
             if size != (w0, h0):
                 frame = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
-            over = draw_overlay(frame, st, perc.cam, wheel, speed, ctrl.state, debug)
+            over = draw_overlay(frame, ctrl.used_state or st, perc.cam, wheel, speed, ctrl.state, debug)
             writer.write(over)
             cw.writerow([f"{k / fps:.3f}", k, f"{wheel:.1f}", f"{speed:.1f}",
                          ctrl.state, st.line_source, f"{st.line_conf:.2f}"])

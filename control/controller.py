@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .line_filter import LineFilter, LineFilterConfig
 from .perception import TrackState
 
 
@@ -32,8 +33,8 @@ class ControllerConfig:
     camera_forward_m: float = 0.03   # camera ahead of the rear axle
     steer_trim: float = 0.0          # Wheel % added so that 50% really drives straight
     # Pure Pursuit lookahead.
-    lookahead_min_m: float = 0.12
-    lookahead_max_m: float = 0.28
+    lookahead_min_m: float = 0.18
+    lookahead_max_m: float = 0.35
     lookahead_curv_gain: float = 0.08   # shorter lookahead as |curvature| grows
     # Racing line.
     racing_gain_m2: float = 0.004       # offset (m) per unit curvature (1/m)
@@ -51,6 +52,8 @@ class ControllerConfig:
     offtrack_frames: int = 5
     offtrack_speed: float = 18.0
     offtrack_wheel_delta: float = 40.0  # how hard to turn back toward the road
+    # Smooth the line over time before using it (control/line_filter.py).
+    use_line_filter: bool = False   # off until it beats the unfiltered line in the benchmark
 
 
 class Controller:
@@ -66,6 +69,10 @@ class Controller:
         self._no_road = 0
         self._last_side = 0.0      # where the line was last seen: +1 right, -1 left
         self.debug: dict = {}
+        self.filter = LineFilter(LineFilterConfig(camera_forward_m=self.cfg.camera_forward_m,
+                                                  wheelbase_m=self.cfg.wheelbase_m,
+                                                  max_steer_deg=self.cfg.max_steer_deg))
+        self.used_state: TrackState | None = None   # the (filtered) state the last command was based on
 
     def _wheel_for_point(self, x: float, y: float) -> float:
         """Pure Pursuit: Wheel % that drives the rear axle on an arc through (x, y)."""
@@ -76,12 +83,17 @@ class Controller:
         delta = np.arctan(2 * c.wheelbase_m * np.sin(alpha) / max(ld, 1e-3))
         return float(np.clip(50 + 50 * delta / np.radians(c.max_steer_deg) + c.steer_trim, 0, 100))
 
-    def step(self, st: TrackState, racing: bool = True) -> tuple[float, float]:
+    def step(self, st: TrackState, racing: bool = True, dt: float = 1 / 25) -> tuple[float, float]:
         c = self.cfg
         if not racing:
             self.state = self.STOPPED
             self.wheel, self.speed = 50.0, 0.0
+            self.filter.reset()
+            self.used_state = st
             return self.wheel, self.speed
+        if c.use_line_filter:
+            st = self.filter.step(st, self.wheel, self.speed, dt)   # last command = motion since last frame
+        self.used_state = st
 
         # Off-track: no road under / ahead of the car for a few frames.
         self._no_road = 0 if st.road_visible else self._no_road + 1

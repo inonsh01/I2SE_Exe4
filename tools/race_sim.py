@@ -62,7 +62,7 @@ def oracle_state(sim) -> TrackState:
 
 
 def draw_frame(frame, state, ctrl, perc):
-    return draw_overlay(frame, state, perc.cam, ctrl.wheel, ctrl.speed, ctrl.state)
+    return draw_overlay(frame, ctrl.used_state or state, perc.cam, ctrl.wheel, ctrl.speed, ctrl.state)
 
 
 def race(track_name, style, seed, seconds, headless, record=None, verbose=True, oracle=False):
