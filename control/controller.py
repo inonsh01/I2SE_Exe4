@@ -7,9 +7,13 @@ Per frame (SRS 3.7):
      distance ahead. Shorter lookahead in sharp corners, longer on straights.
   3. Speed: fast on straights, slower before/in corners and when perception is
      unsure.
-  4. Driving states: NORMAL -> LOST (line missing: slow down, keep the last
-     steering) -> OFF_TRACK (no road: crawl forward, turn toward where the road
-     was last seen). STOPPED when not racing.
+  4. Driving states: WAITING (at the start: stand still until perception has
+     locked on the line) -> NORMAL -> LOST (line missing or only held from the
+     past: slow to a crawl, keep the last steering) -> OFF_TRACK (no road: crawl
+     forward, turn toward where the road was last seen). STOPPED when not racing.
+
+Safety first: leaving the track disqualifies, driving slowly does not. Whenever
+perception is unsure, the car slows down instead of guessing at speed.
 
 Ground coordinates match perception: X = right, Y = forward, meters, relative
 to the camera on the floor.
@@ -47,8 +51,16 @@ class ControllerConfig:
     speed_rate_up: float = 3.0          # max Speed % increase per frame (smooth acceleration)
     conf_full: float = 0.6              # at/above this confidence: full speed allowed
     # Driving states.
+    lock_conf: float = 0.5              # WAITING -> NORMAL: a line this confident...
+    lock_frames: int = 3                # ...in this many frames in a row
+    wait_creep_frames: int = 50         # still not locked after this long: creep forward for a better view
     lost_conf: float = 0.15
-    lost_speed: float = 25.0
+    lost_speed: float = 25.0            # first frames of LOST
+    crawl_speed: float = 14.0           # after lost_crawl_frames of LOST
+    lost_crawl_frames: int = 10
+    slow_conf: float = 0.4              # below this confidence: at most slow_speed
+    slow_speed: float = 30.0
+    short_view_m: float = 0.30          # line seen less far ahead than this (sharp bend, crest): slow down
     offtrack_frames: int = 5
     offtrack_speed: float = 18.0
     offtrack_wheel_delta: float = 40.0  # how hard to turn back toward the road
@@ -57,7 +69,7 @@ class ControllerConfig:
 
 
 class Controller:
-    NORMAL, LOST, OFF_TRACK, STOPPED = "NORMAL", "LOST", "OFF_TRACK", "STOPPED"
+    WAITING, NORMAL, LOST, OFF_TRACK, STOPPED = "WAITING", "NORMAL", "LOST", "OFF_TRACK", "STOPPED"
 
     def __init__(self, config: ControllerConfig | None = None):
         self.cfg = config or ControllerConfig()
@@ -67,6 +79,10 @@ class Controller:
         self.state = self.STOPPED
         self.wheel, self.speed = 50.0, 0.0
         self._no_road = 0
+        self._locked = False       # perception has locked on the line at least once
+        self._lock_count = 0
+        self._wait = 0
+        self._lost = 0             # frames in LOST
         self._last_side = 0.0      # where the line was last seen: +1 right, -1 left
         self.debug: dict = {}
         self.filter = LineFilter(LineFilterConfig(camera_forward_m=self.cfg.camera_forward_m,
@@ -90,10 +106,31 @@ class Controller:
             self.wheel, self.speed = 50.0, 0.0
             self.filter.reset()
             self.used_state = st
+            self._locked, self._lock_count, self._wait = False, 0, 0
             return self.wheel, self.speed
         if c.use_line_filter:
             st = self.filter.step(st, self.wheel, self.speed, dt)   # last command = motion since last frame
         self.used_state = st
+
+        # Waiting: do not move before perception has a confident line.
+        if not self._locked:
+            good = st.line_poly is not None and st.line_conf >= c.lock_conf and st.line_source != "hold"
+            self._lock_count = self._lock_count + 1 if good else 0
+            if self._lock_count < c.lock_frames:
+                self.state = self.WAITING
+                self._wait += 1
+                # Standing still gives the same view forever (e.g. started inside a bend):
+                # after a while creep forward, following a weak line if there is one.
+                # Never creep blind: only along a (weak) line that perception does see.
+                creep = (self._wait >= c.wait_creep_frames and st.line_poly is not None
+                         and st.line_conf > 0.05 and st.line_source != "hold")
+                if creep:
+                    self.wheel = self._wheel_for_point(st.line_x(0.15), 0.15)
+                self.speed = c.crawl_speed if creep else 0.0
+                if not creep:
+                    self.wheel = 50.0
+                return self.wheel, self.speed
+            self._locked = True
 
         # Off-track: no road under / ahead of the car for a few frames.
         self._no_road = 0 if st.road_visible else self._no_road + 1
@@ -104,11 +141,15 @@ class Controller:
             self.speed = c.offtrack_speed
             return self.wheel, self.speed
 
-        # Lost: no usable line. Slow down, keep the last steering.
-        if st.line_poly is None or st.line_conf < c.lost_conf:
+        # Lost: no usable line, or only one held from earlier frames. Slow down to a
+        # crawl, keep the last steering.
+        if st.line_poly is None or st.line_conf < c.lost_conf or st.line_source == "hold":
             self.state = self.LOST
-            self.speed = min(self.speed, c.lost_speed)
+            self._lost += 1
+            cap = c.lost_speed if self._lost < c.lost_crawl_frames else c.crawl_speed
+            self.speed = min(self.speed, cap) if self.speed > 0 else cap
             return self.wheel, self.speed
+        self._lost = 0
 
         self.state = self.NORMAL
         # Never evaluate the line beyond where perception actually saw it
@@ -139,8 +180,11 @@ class Controller:
         # 3. Speed: slow for corners ahead and for low confidence; accelerate smoothly.
         target = c.speed_max - c.speed_curv_gain * kappa
         target *= float(np.clip(st.line_conf / c.conf_full, 0.4, 1.0))
+        target *= float(np.clip(st.y_max_m / c.short_view_m, 0.5, 1.0))   # short view: sharp bend ahead
         target = float(np.clip(target, c.speed_min, c.speed_max))
-        self.speed = min(target, self.speed + c.speed_rate_up)
+        if st.line_conf < c.slow_conf:
+            target = min(target, c.slow_speed)
+        self.speed = min(target, self.speed + c.speed_rate_up)            # brake at once, accelerate smoothly
 
         self.debug = {"lookahead": ld, "offset": offset, "kappa": kappa, "goal": (x_goal, y_goal)}
         return self.wheel, self.speed

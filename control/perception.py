@@ -52,6 +52,7 @@ class PerceptionConfig:
     calib_frames: int = 4           # frames (out of the last calib_window) with a clear dash line:
     calib_window: int = 8
     calib_min_conf: float = 0.6     # confident,
+    calib_min_conf_strong: float = 0.45  # (less needed for very clear paint: contrast >= 2x the minimum)
     calib_min_contrast: float = 60.0  # high contrast (track paint; floor grain/specks are ~20-40),
     calib_max_jump_m: float = 0.03  # and not jumping between frames
     calib_max_spread: float = 15.0  # the floor sample must be this uniform (Lab units)
@@ -63,6 +64,7 @@ class PerceptionConfig:
     # Markings: local contrast against the surroundings (0-255 brightness units).
     mark_kernel_m: float = 0.03     # wider than any dash, so the dash stands out of its background
     contrast_min: float = 18.0
+    color_contrast_gain: float = 1.0  # also detect markings that differ in COLOR, not brightness (0 = off)
     contrast_rel: float = 0.5       # a dash must be at least this fraction as strong as recent dashes
     # Dash shape (meters) and "surrounded by road" test.
     dash_len_m: tuple = (0.008, 0.10)
@@ -195,10 +197,26 @@ class Perception:
         d[..., 0] *= self.cfg.road_l_weight
         return np.sqrt((d * d).sum(axis=-1))
 
+    def _color_contrast(self, cache):
+        """How much each pixel's color (a, b in Lab) differs from its surroundings,
+        for markings as bright as the road but of another color (e.g. green on pink)."""
+        if "color" not in cache:
+            acc = np.zeros(cache["ab"].shape[:2], np.float32)
+            for ch in range(2):
+                x = np.ascontiguousarray(cache["ab"][..., ch])
+                dev = (cv2.morphologyEx(x, cv2.MORPH_TOPHAT, self._mark_kernel).astype(np.float32)
+                       + cv2.morphologyEx(x, cv2.MORPH_BLACKHAT, self._mark_kernel))
+                acc += dev * dev
+            col = np.sqrt(acc) * self.cfg.color_contrast_gain
+            cache["color"] = np.clip(col, 0, 255).astype(np.uint8)
+        return cache["color"]
+
     def _contrast(self, L, bright, cache):
         if bright not in cache:
             op = cv2.MORPH_TOPHAT if bright else cv2.MORPH_BLACKHAT
             con = cv2.morphologyEx(L, op, self._mark_kernel)
+            if self.cfg.color_contrast_gain > 0 and "ab" in cache:
+                con = np.maximum(con, self._color_contrast(cache))
             con[~self._valid_inner] = 0
             cache[bright] = con
         return cache[bright]
@@ -284,13 +302,13 @@ class Perception:
         on = mask[rows, cols] | mask[rows, np.maximum(cols - 1, 0)] | mask[rows, np.minimum(cols + 1, mask.shape[1] - 1)]
         return float(on.mean()) > c.solid_duty
 
-    def _line_conf(self, n_in, p, rms, poly):
+    def _line_conf(self, n_in, p, rms, poly, steep_penalty=True):
         """n_in dashes support the line; p = all supporting points (dashes + streak pieces)."""
         span = float(np.hypot(np.ptp(p[:, 0]), np.ptp(p[:, 1])))   # length of line covered by data
         # A line crossing in front of the car (> 45 deg) must be extrapolated a lot
         # to reach the car, and a sharp bend there is not captured by X(Y): trust it less.
         t = abs(float(np.polyval(np.polyder(poly), p[:, 1].mean())))
-        steep = 1.0 if t < 1 else 1.0 / t
+        steep = 1.0 if (t < 1 or not steep_penalty) else 1.0 / t
         return min(1.0, n_in / 4) * float(np.exp(-rms / 0.015)) * min(1.0, span / 0.20) * steep
 
     def _detect(self, model, labf, L, cache, prior):
@@ -401,7 +419,12 @@ class Perception:
                     support = np.vstack([support, ext])
                     poly, rms = _fit_poly(support[:, 1], support[:, 0])
             conf = self._line_conf(int(inliers.sum()), support, rms, poly)
-        return dict(road=road, car_road=car_road, labels=labels, ids=ids_ok, pts=pts, peaks=peaks,
+            # "Is this a real dashed line?" (for self-calibration) does not depend on
+            # its angle: starting inside a bend, the line crosses in front of the car.
+            conf_shape = self._line_conf(int(inliers.sum()), support, rms, poly, steep_penalty=False)
+        else:
+            conf_shape = 0.0
+        return dict(conf_shape=conf_shape, road=road, car_road=car_road, labels=labels, ids=ids_ok, pts=pts, peaks=peaks,
                     poly=poly, inliers=inliers, conf=conf, rejected=rejected, support=support)
 
     def _scan_edges(self, boundary, center_poly):
@@ -451,7 +474,7 @@ class Perception:
         lab8 = cv2.cvtColor(bev, cv2.COLOR_BGR2LAB)
         L = np.ascontiguousarray(lab8[..., 0])
         labf = cv2.GaussianBlur(lab8, (3, 3), 0).astype(np.float32)
-        cache: dict = {}
+        cache: dict = {"ab": lab8[..., 1:]}
 
         # 2. Road model: (re)calibrate when there is none or the dashes were lost for a while.
         det = self._detect(self.model, labf, L, cache, self._poly) if self.model is not None else None
@@ -460,9 +483,11 @@ class Perception:
             cand_det = self._detect(cand, labf, L, cache, None) if cand is not None else None
             # Accept only a clear dashed line that stays put over several frames
             # (random floor specks can line up once, not frame after frame).
-            ok = (cand_det is not None and cand_det["conf"] >= c.calib_min_conf
-                  and int(cand_det["inliers"].sum()) >= 4
-                  and np.median(cand_det["peaks"][cand_det["inliers"]]) >= c.calib_min_contrast)
+            ok = False
+            if cand_det is not None and cand_det["poly"] is not None and int(cand_det["inliers"].sum()) >= 4:
+                contrast = float(np.median(cand_det["peaks"][cand_det["inliers"]]))
+                need = c.calib_min_conf_strong if contrast >= 2 * c.calib_min_contrast else c.calib_min_conf
+                ok = contrast >= c.calib_min_contrast and cand_det["conf_shape"] >= need
             hits = [h for h in self._calib_hits if h is not None]
             if ok and hits:
                 ok = abs(np.polyval(cand_det["poly"], 0.15) - np.polyval(hits[-1][1], 0.15)) < c.calib_max_jump_m
