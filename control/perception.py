@@ -97,6 +97,8 @@ class PerceptionConfig:
     # together) that have road on both sides.
     weak_min_elong: float = 1.0
     weak_weight: float = 0.5        # a weak point counts this much toward the chain's confidence
+    # Drivable map for the controller's road guard.
+    car_half_width_m: float = 0.025
     solid_duty: float = 0.85        # painted fraction above which a "dash chain" is a solid line
     solid_check_max_y_m: float = 0.30
     solid_check_min_m: float = 0.08
@@ -130,6 +132,12 @@ class TrackState:
     y_max_m: float = 0.0             # how far ahead the line is supported by data
     path: np.ndarray | None = None   # (N, 2) X,Y points along the line, near -> far, 1 cm apart (path mode)
     path_len_m: float = 0.0          # length of the path supported by dashes
+    # Drivable road in the bird's-eye view (True = road with a margin for the car's
+    # half width; dashes count as road). bev_grid = (x0, y0, res): col = (X - x0) / res,
+    # row = (y0 - Y) / res. valid = pixels the camera actually sees.
+    drivable: np.ndarray | None = None
+    bev_valid: np.ndarray | None = None
+    bev_grid: tuple | None = None
     debug: dict = field(default_factory=dict)
 
     def has_line(self) -> bool:
@@ -751,7 +759,12 @@ class Perception:
 
         y_max = float(det["support"][:, 1].max()) if (source == "dashes" and len(det["support"])) else 0.4
         self._path = path_res["path"] if path_res is not None else None
+        k_close = int(round(0.03 / c.bev_res_m)) | 1
+        drv = cv2.morphologyEx((road | dash_mask).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((k_close, k_close), np.uint8))
+        k_m = 2 * int(round(c.car_half_width_m / c.bev_res_m)) + 1
+        drv = cv2.erode(drv, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_m, k_m))).astype(bool)
         return TrackState(
+            drivable=drv, bev_valid=self.valid, bev_grid=(float(self.xs[0]), float(self.ys[0]), c.bev_res_m),
             path=None if path_res is None else path_res["path"].copy(),
             path_len_m=0.0 if path_res is None else float(path_res["length"]),
             line_poly=None if self._poly is None else self._poly.copy(),

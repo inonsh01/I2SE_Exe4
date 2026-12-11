@@ -65,11 +65,11 @@ def draw_frame(frame, state, ctrl, perc):
     return draw_overlay(frame, ctrl.used_state or state, perc.cam, ctrl.wheel, ctrl.speed, ctrl.state)
 
 
-def race(track_name, style, seed, seconds, headless, record=None, verbose=True, oracle=False, line_filter=None):
+def race(track_name, style, seed, seconds, headless, record=None, verbose=True, oracle=False):
     track = make_track(track_name, style, seed=seed)
     sim = Simulator(track, CameraParams(), seed=seed)
     car = SimCar(sim, realtime=not headless)
-    cfg = ControllerConfig() if line_filter is None else ControllerConfig(use_line_filter=line_filter)
+    cfg = ControllerConfig()
     perc, ctrl = Perception(), Controller(cfg)
     fps = 1.0 / sim.dt
 
@@ -137,13 +137,11 @@ def main():
     ap.add_argument("--record", default=None)
     ap.add_argument("--benchmark", action="store_true", help="race all styles headless and print a table")
     ap.add_argument("--random", type=int, default=3, help="random tracks in the benchmark")
-    ap.add_argument("--line-filter", choices=["on", "off"], default=None, help="override the controller's line filter setting")
     ap.add_argument("--oracle", action="store_true", help="perfect perception from ground truth (tests the controller alone)")
     args = ap.parse_args()
-    lf = None if args.line_filter is None else args.line_filter == "on"
 
     if not args.benchmark:
-        race(args.track, args.style, args.seed, args.seconds, args.headless, args.record, oracle=args.oracle, line_filter=lf)
+        race(args.track, args.style, args.seed, args.seconds, args.headless, args.record, oracle=args.oracle)
         return
 
     configs = [("oval_s", "white_board", 0), ("snake", "dark_mat", 0)] + \
@@ -151,7 +149,7 @@ def main():
     print(f"{'track':8s} {'style':12s} {'seed':>4s} {'laps':>5s} {'best lap':>9s} {'off':>4s} "
           f"{'NORMAL':>7s} {'LOST':>6s} {'OFF':>6s} {'ms':>5s}")
     for tr, st, sd in configs:
-        r = race(tr, st, sd, args.seconds, headless=True, verbose=False, oracle=args.oracle, line_filter=lf)
+        r = race(tr, st, sd, args.seconds, headless=True, verbose=False, oracle=args.oracle)
         best = min(r["lap_times"]) if r["lap_times"] else float("nan")
         s = r["states"]
         print(f"{tr:8s} {st:12s} {sd:4d} {r['laps']:5d} {best:9.2f} {r['off_track']:4d} "

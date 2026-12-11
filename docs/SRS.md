@@ -138,6 +138,7 @@ command-sink interfaces, so perception and control never know which one is in us
 | FR-C4 | All tuning parameters in one config file. | P0 |
 | FR-C5 | Racing line: cut toward the inside of corners, staying inside the edges with a margin. | P1 |
 | FR-C6 | Lap memory: learn segments on lap 1; on later laps brake earlier and accelerate harder; re-align at every corner; fall back to reactive driving on mismatch. | P1 |
+| FR-C7 | Learn the car (speed per Speed %, turning radius, latency) from the camera while driving; keep it between races. | P1 |
 
 ### 3.3 Simulator
 | ID | Requirement | P |
@@ -190,22 +191,37 @@ command-sink interfaces, so perception and control never know which one is in us
 ### 3.7 Functional partitioning & control description
 
 **Modules:** `car/` (RTSP in, UDP out) · `sim/` (simulator + ground truth) ·
-`control/` (perception, controller, lap memory) · `tools/` (overlay, recording,
-benchmark) · `webapp/`.
+`control/` (perception, track memory, planner, controller) · `tools/` (overlay,
+recording, benchmark) · `webapp/`.
+
+**Responsibilities (one question per component):**
+| Component | Question it answers | In → Out |
+|---|---|---|
+| Connection (`sim/` or `car/`) | How do we get a frame and send a command? | frame ← → Wheel %, Speed % |
+| Perception | What do I see? | frame → guide line (dashed line), drivable-road map, confidence |
+| Track memory & learning | What do I know about the track and the car? | what was seen each lap → expected bends beyond the view, safe speed per segment, car speed / turning radius / latency |
+| Planner | Where to drive, and how fast? | line + road + memory → racing line inside the road, speed at every point |
+| Controller | How do I get there safely? | planned line → Wheel %, Speed %; driving states |
 
 **Control loop (per frame):**
-1. Newest frame → **perception** → track state.
-2. **Target path** = reference line + offset toward the inside of the upcoming corner, clipped inside the edges.
-3. **Steering:** Pure Pursuit – aim at a point on the target path a lookahead distance ahead (shorter in sharp corners).
-4. **Speed:** `v_max − k × |curvature ahead|`, limited to `[v_min, v_max]`, reduced by low confidence, boosted on known straights.
-5. Send command; draw overlay; log.
+1. Newest frame → **perception** → guide line + drivable-road map.
+2. **Planner – corridor:** along the guide line, how far left and right the car may go and stay on the road (minus a margin). No edges seen → narrow corridor around the guide line.
+3. **Planner – racing line:** straighten the guide line like an elastic band, never leaving the corridor (outside → apex → outside). If it is still sharper than the car can turn, slow down early and take the widest arc the corridor allows.
+4. **Planner – speed:** at every point of the racing line, the speed its curvature allows; the car must be able to brake to it in time (after the command/motor lag), and to an unknown sharp bend just past the end of its view (known from lap memory on later laps).
+5. **Controller:** Pure Pursuit on the racing line, planned speed, driving states.
+6. Send command; draw overlay; log.
+
+**Learning:**
+- *Race to race – the car:* speed per Speed %, turning radius per Wheel %, latency, measured from the camera while driving; saved to a file and refined every race.
+- *Lap to lap – the track:* lap 1 (careful) builds a map of segments (straight / bend, direction, sharpness, road width); the start line (checkered) marks each lap; distance driven locates the car on the map, corrected by matching the bends it sees. Every segment keeps a safe speed: raised a little after a clean pass with margin, lowered after nearing an edge or losing the line, lowered a lot after leaving the track. Not sure where we are → drive as on lap 1.
 
 **Driving states:**
 | State | When | Behavior |
 |---|---|---|
+| WAITING | Start, until the line is seen confidently for a few frames | Stand still (later: creep forward, only along a seen line) |
 | NORMAL | Line seen, good confidence | Control loop |
-| LOST | Line missing a few frames, road visible | Slow down, keep last heading |
-| OFF-TRACK | No road visible | Crawl forward, steer toward where road was last seen |
+| LOST | Line missing or weak | Slow down, keep last heading, then crawl |
+| OFF-TRACK | Little road near the car | Crawl forward, turning in the direction the track was going |
 | STOPPED | Not started, race over, emergency stop, error | Speed 0, wheel 50% |
 
 ### 3.8 Acceptance & traceability

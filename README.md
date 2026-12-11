@@ -68,20 +68,22 @@ leaving the track.
 
 ## 5. Approach (in short)
 
-1. **Reference line**: detect the dashed center line by contrast and pattern
-   (any color) and fit a smooth curve through it. At the start of each run,
-   learn the current track's look automatically – no hard-coded colors.
-2. **Racing line**: on straights, follow the reference line. In corners, cut
-   toward the inside (outside, apex, outside), always staying inside the track edges.
-3. **Steering**: Pure Pursuit, which steers toward a point a set distance ahead
-   on the target path. The lookahead distance adapts to how sharp the corner is.
-4. **Speed**: fast on straights, slower before and in sharp corners.
-5. **Lap memory**: on lap 1, learn the track as a sequence of segments
-   (straight, left, right). On later laps, brake earlier and accelerate harder
-   because we know what comes next.
-6. **Recovery**: if the line is lost, slow down and keep the last heading. If
-   the car is off the track, crawl forward while turning back toward the road.
-7. **Simulation first**: develop and tune everything in our own simulator,
+1. **Guide line**: the dashed center line, detected by contrast and color and
+   chained dash to dash, so it can bend any way. At the start of each run the
+   car learns the current track's look – no hard-coded colors.
+2. **The road edges are the walls**: perception also maps the drivable road.
+   Crossing the dashed line is allowed; leaving the road is not.
+3. **Racing line**: inside the road, straighten the guide line like an elastic
+   band (outside, apex, outside), within what the car can turn.
+4. **Speed**: look along everything the car sees; brake early enough for every
+   bend, and for a sharp bend just past the end of the view.
+5. **Steering**: Pure Pursuit on the racing line.
+6. **Learning**: race to race the car learns itself (real speed, turning
+   radius, latency); lap to lap it learns the track and raises the speed only
+   where the last lap was clean.
+7. **Recovery**: wait for a confident line before moving; if the line is lost,
+   slow down; if off the track, crawl forward turning the way the track went.
+8. **Simulation first**: develop and tune everything in our own simulator,
    then adapt to the real car.
 
 Background research: [racing strategies](docs/research/racing-strategies.md) ·
