@@ -46,8 +46,18 @@ class ControllerConfig:
     # Speed profile (Speed %).
     speed_max: float = 60.0
     speed_min: float = 30.0
-    speed_curv_gain: float = 4.0        # Speed % removed per unit curvature (1/m)
-    speed_preview_m: float = 0.40       # look this far ahead to brake before corners
+    speed_curv_gain: float = 4.0        # (old curvature rule, used when speed_plan=False)
+    speed_preview_m: float = 0.40       # curvature preview for lookahead / racing offset
+    # Speed plan: look along the whole visible line; at every point the car must be
+    # able to brake down to the speed that point allows (and to an unknown sharp
+    # bend just past the end of what it can see).
+    speed_plan: bool = True
+    speed_pct_per_mps: float = 100 / 1.2   # Speed % per m/s (estimate, see docs/calibration.md)
+    lat_accel_mps2: float = 1.0         # allowed sideways acceleration in bends: v = sqrt(a / curvature)
+    brake_mps2: float = 0.5             # assumed braking
+    lag_s: float = 0.4                  # command latency + motor lag: distance covered before braking starts
+    unseen_curv: float = 13.0           # assume a bend this sharp (1/m) right after the visible line ends
+    plan_min_speed: float = 18.0        # never plan slower than this (Speed %)
     speed_rate_up: float = 3.0          # max Speed % increase per frame (smooth acceleration)
     conf_full: float = 0.6              # at/above this confidence: full speed allowed
     # Driving states.
@@ -62,6 +72,8 @@ class ControllerConfig:
     slow_speed: float = 30.0
     short_view_m: float = 0.30          # line seen less far ahead than this (sharp bend, crest): slow down
     offtrack_frames: int = 5
+    offtrack_road_frac: float = 0.3     # OFF_TRACK only if this little road is near the car (a sharp
+                                        # bend also hides road, but the car is still on it)
     offtrack_speed: float = 18.0
     offtrack_wheel_delta: float = 40.0  # how hard to turn back toward the road
     # Smooth the line over time before using it (control/line_filter.py).
@@ -99,6 +111,19 @@ class Controller:
         alpha = np.arctan2(x, yr)
         delta = np.arctan(2 * c.wheelbase_m * np.sin(alpha) / max(ld, 1e-3))
         return float(np.clip(50 + 50 * delta / np.radians(c.max_steer_deg) + c.steer_trim, 0, 100))
+
+    def _planned_speed(self, k_s, sarc) -> float:
+        """Fastest Speed % from which the car can still slow down in time for every
+        bend it can see, and for a sharp bend just beyond the end of its view."""
+        c = self.cfg
+        v_max = c.speed_max / c.speed_pct_per_mps
+        k = np.append(np.minimum(np.abs(k_s), 20.0), c.unseen_curv)       # last: just past the view
+        s = np.append(sarc, sarc[-1] + 0.01)
+        v_here = np.minimum(np.sqrt(c.lat_accel_mps2 / np.maximum(k, 1e-3)), v_max)
+        v_now = self.speed / c.speed_pct_per_mps
+        d = np.maximum(s - v_now * c.lag_s, 0.0)                          # braking starts after the lag
+        v_ok = np.sqrt(v_here ** 2 + 2 * c.brake_mps2 * d)
+        return float(v_ok.min() * c.speed_pct_per_mps)
 
     @staticmethod
     def _line_points(st: TrackState):
@@ -158,7 +183,8 @@ class Controller:
             self._locked = True
 
         # Off-track: no road under / ahead of the car for a few frames.
-        self._no_road = 0 if st.road_visible else self._no_road + 1
+        off = (not st.road_visible) and st.road_conf < c.offtrack_road_frac
+        self._no_road = self._no_road + 1 if off else 0
         if self._no_road >= c.offtrack_frames:
             self.state = self.OFF_TRACK
             # Turn toward the direction the track was GOING when it was lost (not just
@@ -217,11 +243,18 @@ class Controller:
             self._track_head = float(np.arctan2(dx, dy))
 
         # 3. Speed: slow for corners ahead and for low confidence; accelerate smoothly.
-        target = c.speed_max - c.speed_curv_gain * kappa
-        target *= float(np.clip(st.line_conf / c.conf_full, 0.4, 1.0))
-        target *= float(np.clip(view_len / c.short_view_m, 0.5, 1.0))     # short view: sharp bend ahead
-        target = float(np.clip(target, c.speed_min, c.speed_max))
-        if st.line_conf < c.slow_conf:
+        if c.speed_plan:
+            target = self._planned_speed(k_s, sarc)
+            target *= float(np.clip(st.line_conf / c.conf_full, 0.4, 1.0))
+            target = float(np.clip(target, c.plan_min_speed, c.speed_max))
+        else:
+            target = c.speed_max - c.speed_curv_gain * kappa
+            target *= float(np.clip(st.line_conf / c.conf_full, 0.4, 1.0))
+            target *= float(np.clip(view_len / c.short_view_m, 0.5, 1.0))     # short view: sharp bend ahead
+            target = float(np.clip(target, c.speed_min, c.speed_max))
+        if st.line_conf < c.slow_conf or st.line_source not in ("dashes", "filter"):
+            # Weak line, or one guessed from the road edges (typical inside a sharp
+            # bend, where the dashes leave the view): slow.
             target = min(target, c.slow_speed)
         self.speed = min(target, self.speed + c.speed_rate_up)            # brake at once, accelerate smoothly
 
