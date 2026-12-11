@@ -102,8 +102,15 @@ Autonomous race in the simulator (perception + controller, no human in the loop)
 
 ```bash
 python tools/race_sim.py                                     # 60 s race with a window
-python tools/race_sim.py --benchmark                         # all track styles, summary table
-python tools/race_sim.py --benchmark --oracle                # controller alone, with perfect perception
+python tools/race_sim.py --oracle                            # controller alone, with perfect perception
+```
+
+Tests and benchmark ([testing strategy](docs/testing.md)):
+
+```bash
+python -m pytest tests                                       # unit tests (~30 s)
+python tools/benchmark.py --quick                            # 6 tracks, a few minutes
+python tools/benchmark.py                                    # 12 tracks + real videos, one table
 ```
 
 Overlay on a recorded FPV video (yellow line + Wheel/Speed, saved with the original and a CSV under `recordings/`):
@@ -125,8 +132,7 @@ I2SE_Exe4/
 ├── docs/
 │   ├── SRS.md             ← Software Requirements Specification
 │   ├── research/          ← racing strategies, simulator review
-│   ├── benchmark.md       ← training mechanism & benchmark
-│   ├── testing.md         ← testing strategy
+│   ├── testing.md         ← testing strategy & benchmark
 │   └── results.md         ← final conclusions
 ├── sim/                   ← our FPV "Mat Simulator"
 ├── control/               ← perception + control loop (shared by sim and car)
@@ -147,8 +153,8 @@ I2SE_Exe4/
 | 4 | Find or build the simulation | 🟡 first version in `sim/` (calibration pending) |
 | 5 | Control loop in simulation | 🟡 first version (`control/controller.py`, `tools/race_sim.py`) |
 | 6 | Overlay on real FPV video (lane center + Wheel/Speed) | 🟡 first version (`tools/overlay_video.py`) |
-| 7 | Training mechanism & benchmark (sim + real videos) | ⬜ |
-| 8 | Testing strategy | ⬜ |
+| 7 | Training mechanism & benchmark (sim + real videos) | 🟡 benchmark done; learning planned (SRS 3.7) |
+| 8 | [Testing strategy](docs/testing.md) | 🟡 unit tests + benchmark (`tests/`, `tools/benchmark.py`) |
 | 9 | Races + recordings (video, overlay video, CSV) | ⬜ |
 | 10 | Recorded live demo in class | ⬜ |
 | 11 | Conclusions | ⬜ |

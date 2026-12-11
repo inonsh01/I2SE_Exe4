@@ -1,0 +1,90 @@
+"""Controller rules on hand-made perception outputs (no images)."""
+import numpy as np
+
+from control.controller import Controller, ControllerConfig
+from control.perception import TrackState
+
+
+def arc(k: float, length: float = 0.45) -> np.ndarray:
+    """Line points near -> far starting ahead of the camera; k > 0 bends right (1/m)."""
+    s = np.arange(0.0, length, 0.01)
+    if abs(k) < 1e-6:
+        return np.stack([np.zeros_like(s), 0.06 + s], axis=1)
+    return np.stack([(1 - np.cos(k * s)) / k, 0.06 + np.sin(k * s) / k], axis=1)
+
+
+def state(path=None, conf=0.9, source="dashes", road=True) -> TrackState:
+    return TrackState(line_poly=None, line_conf=conf if path is not None else 0.0,
+                      line_source=source if path is not None else "none",
+                      left_edge_poly=None, right_edge_poly=None, left_conf=0.0, right_conf=0.0,
+                      road_visible=road, road_conf=1.0 if road else 0.0,
+                      path=path, path_len_m=0.0 if path is None else float(len(path) - 1) * 0.01)
+
+
+def drive(ctrl, st, n):
+    for _ in range(n):
+        out = ctrl.step(st)
+    return out
+
+
+def test_waits_until_line_is_confident():
+    c = Controller()
+    wheel, speed = c.step(state(arc(0)))
+    assert c.state == Controller.WAITING and speed == 0
+    _, speed = drive(c, state(arc(0)), 5)
+    assert c.state == Controller.NORMAL and speed > 0
+
+
+def test_never_moves_without_a_line():
+    c = Controller()
+    _, speed = drive(c, state(None), 100)
+    assert speed == 0
+
+
+def test_steers_toward_the_line():
+    for k, side in ((0.0, 0), (4.0, 1), (-4.0, -1)):
+        c = Controller()
+        wheel, _ = drive(c, state(arc(k)), 10)
+        if side == 0:
+            assert abs(wheel - 50) < 2
+        else:
+            assert (wheel - 50) * side > 5
+
+
+def test_slower_before_a_sharp_bend():
+    straight, sharp = Controller(), Controller()
+    _, v_straight = drive(straight, state(arc(0)), 60)
+    _, v_sharp = drive(sharp, state(arc(12.0)), 60)
+    assert v_sharp < v_straight
+
+
+def test_slower_when_unsure():
+    sure, unsure = Controller(), Controller()
+    _, v_sure = drive(sure, state(arc(0), conf=0.9), 60)
+    drive(unsure, state(arc(0), conf=0.9), 5)
+    _, v_unsure = drive(unsure, state(arc(0), conf=0.3), 60)
+    assert v_unsure < v_sure
+
+
+def test_lost_line_slows_down():
+    c = Controller()
+    drive(c, state(arc(0)), 60)
+    _, speed = drive(c, state(None), 3)
+    assert c.state == Controller.LOST and speed <= c.cfg.lost_speed
+
+
+def test_off_track_recovers_the_way_the_track_went():
+    cfg = ControllerConfig()
+    for k, side in ((6.0, 1), (-6.0, -1)):
+        c = Controller(cfg)
+        drive(c, state(arc(k)), 30)
+        wheel, speed = drive(c, state(None, road=False), cfg.offtrack_frames + 2)
+        assert c.state == Controller.OFF_TRACK
+        assert (wheel - 50) * side > 0 and 0 < speed <= cfg.offtrack_speed
+
+
+def test_stopped_when_not_racing():
+    c = Controller()
+    drive(c, state(arc(0)), 30)
+    wheel, speed = c.step(state(arc(0)), racing=False)
+    assert (wheel, speed) == (50.0, 0.0)
