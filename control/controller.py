@@ -84,6 +84,7 @@ class Controller:
         self._wait = 0
         self._lost = 0             # frames in LOST
         self._last_side = 0.0      # where the line was last seen: +1 right, -1 left
+        self._track_head = 0.0     # direction the track was going, relative to the car (rad, + = right)
         self.debug: dict = {}
         self.filter = LineFilter(LineFilterConfig(camera_forward_m=self.cfg.camera_forward_m,
                                                   wheelbase_m=self.cfg.wheelbase_m,
@@ -98,6 +99,28 @@ class Controller:
         alpha = np.arctan2(x, yr)
         delta = np.arctan(2 * c.wheelbase_m * np.sin(alpha) / max(ld, 1e-3))
         return float(np.clip(50 + 50 * delta / np.radians(c.max_steer_deg) + c.steer_trim, 0, 100))
+
+    @staticmethod
+    def _line_points(st: TrackState):
+        """The line as points near -> far (X right, Y forward) and how far it was seen."""
+        if st.path is not None and len(st.path) >= 2:
+            return st.path, max(st.path_len_m, float(np.ptp(st.path[:, 1])))
+        y_seen = float(np.clip(st.y_max_m, 0.08, 0.8))   # never extrapolate the fit beyond the data
+        ys = np.linspace(0.06, y_seen, 40)
+        return np.stack([np.polyval(st.line_poly, ys), ys], axis=1), st.y_max_m
+
+    @staticmethod
+    def _curvature_along(pts, sarc, window=0.06):
+        """Signed curvature (1/m, + = bends right) along the points, over ~window meters."""
+        d = np.diff(pts, axis=0)
+        head = np.unwrap(np.arctan2(d[:, 0], d[:, 1]))      # angle from straight ahead, + = right
+        head = np.append(head, head[-1])
+        k = np.zeros(len(pts))
+        for i in range(len(pts)):
+            jj = np.searchsorted(sarc, sarc[i] + window)
+            if jj < len(pts) and sarc[jj] > sarc[i]:
+                k[i] = (head[jj] - head[i]) / (sarc[jj] - sarc[i])
+        return k
 
     def step(self, st: TrackState, racing: bool = True, dt: float = 1 / 25) -> tuple[float, float]:
         c = self.cfg
@@ -114,7 +137,7 @@ class Controller:
 
         # Waiting: do not move before perception has a confident line.
         if not self._locked:
-            good = st.line_poly is not None and st.line_conf >= c.lock_conf and st.line_source != "hold"
+            good = st.has_line() and st.line_conf >= c.lock_conf and st.line_source != "hold"
             self._lock_count = self._lock_count + 1 if good else 0
             if self._lock_count < c.lock_frames:
                 self.state = self.WAITING
@@ -122,10 +145,12 @@ class Controller:
                 # Standing still gives the same view forever (e.g. started inside a bend):
                 # after a while creep forward, following a weak line if there is one.
                 # Never creep blind: only along a (weak) line that perception does see.
-                creep = (self._wait >= c.wait_creep_frames and st.line_poly is not None
+                creep = (self._wait >= c.wait_creep_frames and st.has_line()
                          and st.line_conf > 0.05 and st.line_source != "hold")
                 if creep:
-                    self.wheel = self._wheel_for_point(st.line_x(0.15), 0.15)
+                    lp, _ = self._line_points(st)
+                    q = lp[int(np.argmin(np.abs(np.hypot(lp[:, 0], lp[:, 1]) - 0.15)))]
+                    self.wheel = self._wheel_for_point(float(q[0]), float(q[1]))
                 self.speed = c.crawl_speed if creep else 0.0
                 if not creep:
                     self.wheel = 50.0
@@ -136,14 +161,20 @@ class Controller:
         self._no_road = 0 if st.road_visible else self._no_road + 1
         if self._no_road >= c.offtrack_frames:
             self.state = self.OFF_TRACK
-            side = self._last_side or 1.0
+            # Turn toward the direction the track was GOING when it was lost (not just
+            # the side the line was on): that keeps the car driving the same way round
+            # instead of finding the track again facing backwards.
+            if abs(self._track_head) > np.radians(10):
+                side = float(np.sign(self._track_head))
+            else:
+                side = self._last_side or 1.0
             self.wheel = 50 + side * c.offtrack_wheel_delta
             self.speed = c.offtrack_speed
             return self.wheel, self.speed
 
         # Lost: no usable line, or only one held from earlier frames. Slow down to a
         # crawl, keep the last steering.
-        if st.line_poly is None or st.line_conf < c.lost_conf or st.line_source == "hold":
+        if not st.has_line() or st.line_conf < c.lost_conf or st.line_source == "hold":
             self.state = self.LOST
             self._lost += 1
             cap = c.lost_speed if self._lost < c.lost_crawl_frames else c.crawl_speed
@@ -152,39 +183,47 @@ class Controller:
         self._lost = 0
 
         self.state = self.NORMAL
-        # Never evaluate the line beyond where perception actually saw it
-        # (extrapolating a curve fit goes wild quickly).
-        y_seen = float(np.clip(st.y_max_m, 0.08, 0.8))
-        kappa_near = st.curvature(min(0.20, y_seen))
-        kappa_far = st.curvature(min(c.speed_preview_m, y_seen))
+        pts, view_len = self._line_points(st)
+        seg = np.hypot(*np.diff(pts, axis=0).T)
+        sarc = np.concatenate([[0.0], np.cumsum(seg)])
+        k_s = self._curvature_along(pts, sarc)
+        near, far = sarc <= 0.20, sarc <= c.speed_preview_m
+        kappa_near = float(k_s[near][np.argmax(np.abs(k_s[near]))]) if near.any() else 0.0
+        kappa_far = float(k_s[far][np.argmax(np.abs(k_s[far]))]) if far.any() else 0.0
         kappa = max(abs(kappa_near), abs(kappa_far))
 
         # 1-2. Lookahead point on the racing line: the first line point at distance
         # >= lookahead from the rear axle, within the seen range.
         ld = float(np.clip(c.lookahead_max_m / (1 + c.lookahead_curv_gain * kappa),
                            c.lookahead_min_m, c.lookahead_max_m))
-        ys = np.linspace(0.06, y_seen, 40)
-        xs = np.polyval(st.line_poly, ys)
-        dist = np.hypot(xs, ys + c.camera_forward_m)
-        j = int(np.argmax(dist >= ld)) if (dist >= ld).any() else len(ys) - 1
+        dist = np.hypot(pts[:, 0], pts[:, 1] + c.camera_forward_m)
+        j = int(np.argmax(dist >= ld)) if (dist >= ld).any() else len(pts) - 1
         offset = float(np.clip(c.racing_gain_m2 * kappa_far, -c.racing_max_m, c.racing_max_m))
-        x_goal, y_goal = float(xs[j]) + offset, float(ys[j])
-        new_wheel = self._wheel_for_point(x_goal, y_goal)
+        t = pts[min(j + 1, len(pts) - 1)] - pts[max(j - 1, 0)]
+        t = t / max(np.hypot(*t), 1e-9)
+        normal_right = np.array([t[1], -t[0]])          # offset toward the inside of the bend
+        x_goal, y_goal = pts[j] + offset * normal_right
+        new_wheel = self._wheel_for_point(float(x_goal), float(y_goal))
         # Trust a weak measurement less: move only part of the way toward its steering.
         trust = float(np.clip(st.line_conf / c.conf_full, 0.3, 1.0))
         self.wheel += trust * (new_wheel - self.wheel)
-        x_now = st.line_x(0.1)
-        if abs(x_now) > 0.005:
-            self._last_side = float(np.sign(x_now))
+        rng = np.hypot(pts[:, 0], pts[:, 1])
+        i_now = int(np.argmin(np.abs(rng - 0.1)))
+        if abs(pts[i_now, 0]) > 0.005:
+            self._last_side = float(np.sign(pts[i_now, 0]))
+        i_far = int(np.argmin(np.abs(rng - 0.3)))
+        if i_far > i_now and st.line_conf >= c.slow_conf:
+            dx, dy = pts[i_far] - pts[i_now]
+            self._track_head = float(np.arctan2(dx, dy))
 
         # 3. Speed: slow for corners ahead and for low confidence; accelerate smoothly.
         target = c.speed_max - c.speed_curv_gain * kappa
         target *= float(np.clip(st.line_conf / c.conf_full, 0.4, 1.0))
-        target *= float(np.clip(st.y_max_m / c.short_view_m, 0.5, 1.0))   # short view: sharp bend ahead
+        target *= float(np.clip(view_len / c.short_view_m, 0.5, 1.0))     # short view: sharp bend ahead
         target = float(np.clip(target, c.speed_min, c.speed_max))
         if st.line_conf < c.slow_conf:
             target = min(target, c.slow_speed)
         self.speed = min(target, self.speed + c.speed_rate_up)            # brake at once, accelerate smoothly
 
-        self.debug = {"lookahead": ld, "offset": offset, "kappa": kappa, "goal": (x_goal, y_goal)}
+        self.debug = {"lookahead": ld, "offset": offset, "kappa": kappa, "goal": (float(x_goal), float(y_goal))}
         return self.wheel, self.speed

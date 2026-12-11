@@ -80,6 +80,17 @@ class PerceptionConfig:
     max_angle_deg: float = 30.0     # dash direction vs line direction
     orient_max_y_m: float = 0.25    # ... checked only this close (farther dashes are smeared)
     min_dashes: int = 3
+    # Path mode: the line as a chain of dashes that may turn any way (sharp bends),
+    # instead of one X(Y) curve.
+    path_mode: bool = True
+    path_step_m: tuple = (0.015, 0.13)   # distance between consecutive dashes in a chain
+    path_max_turn_deg: float = 50.0      # direction change allowed from one dash to the next
+    path_seed_max_y_m: float = 0.35      # a chain starts at a dash this close to the car
+    path_back_max_m: float = 0.30        # extend the chain back toward the car at most this much
+    # A regular dash pattern (equal spacing) is strong evidence of a real dashed
+    # line even at low contrast; floor specks are not regular.
+    pattern_min: float = 0.7
+    pattern_min_dashes: int = 4
     streak_bin_m: float = 0.02      # sampling step along a long streak that extends the line
     solid_duty: float = 0.85        # painted fraction above which a "dash chain" is a solid line
     solid_check_max_y_m: float = 0.30
@@ -112,7 +123,12 @@ class TrackState:
     start_conf: float = 0.0
     dashes: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
     y_max_m: float = 0.0             # how far ahead the line is supported by data
+    path: np.ndarray | None = None   # (N, 2) X,Y points along the line, near -> far, 1 cm apart (path mode)
+    path_len_m: float = 0.0          # length of the path supported by dashes
     debug: dict = field(default_factory=dict)
+
+    def has_line(self) -> bool:
+        return self.line_poly is not None or (self.path is not None and len(self.path) >= 2)
 
     def line_x(self, y_m: float) -> float:
         return float(np.polyval(self.line_poly, y_m)) if self.line_poly is not None else float("nan")
@@ -148,6 +164,29 @@ def _fit_poly(Y, X):
     return np.pad(poly, (4 - len(poly), 0)), rms
 
 
+def _poly_from_path(path):
+    """X(Y) for the part of the path that moves away from the car (where X(Y) can
+    describe it), or None if the path turns sideways right away."""
+    dy = np.diff(path[:, 1])
+    stop = np.nonzero(dy <= 0.002)[0]
+    end = (stop[0] + 1) if len(stop) else len(path)
+    seg = path[:end]
+    if len(seg) < 4 or np.ptp(seg[:, 1]) < 0.05:
+        return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return _fit_poly(seg[:, 1], seg[:, 0])[0]
+
+
+def _anchor(det):
+    """A point on the detected line ~15 cm ahead (to check it stays put between frames)."""
+    if det.get("path") is not None:
+        path = det["path"]["path"]
+        i = int(np.argmin(np.abs(np.hypot(path[:, 0], path[:, 1]) - 0.15)))
+        return path[i]
+    return np.array([np.polyval(det["poly"], 0.15), 0.15])
+
+
 class Perception:
     def __init__(self, config: PerceptionConfig | None = None):
         self.cfg = c = config or PerceptionConfig()
@@ -179,6 +218,7 @@ class Perception:
         self.model: RoadModel | None = None
         self._calib_hits: list = []
         self._poly = None            # smoothed line, always 4 coefficients (degree <= 3)
+        self._path = None            # last path (path mode)
         self._missing = 0
         self._no_dash = 0            # frames since the last confident dash line
         self._half_width = None      # learned road half-width (m)
@@ -289,6 +329,91 @@ class Perception:
             return None, None, None
         poly, rms = _fit_poly(Y[best], X[best])
         return poly, best, rms
+
+    def _fit_path(self, pts, dirs, elongs, prior_path):
+        """Chain dashes into a path: start at a dash near the car, repeatedly step to
+        the next dash ahead (close, small turn, dash pointing along the step).
+        Returns dict(path, idx, conf, pattern, length) or None."""
+        c = self.cfg
+        n = len(pts)
+        if n < c.min_dashes:
+            return None
+        oriented = (elongs >= 2.0) & (pts[:, 1] < c.orient_max_y_m)
+        cos_turn = np.cos(np.radians(c.path_max_turn_deg))
+        sin_axis = np.sin(np.radians(c.max_angle_deg))
+        order = np.argsort(np.hypot(pts[:, 0], pts[:, 1]))
+        seeds = [int(i) for i in order if pts[i, 1] < c.path_seed_max_y_m][:5]
+        if prior_path is not None and len(prior_path):
+            seeds.sort(key=lambda i: float(np.min(np.hypot(*(prior_path - pts[i]).T))))
+        best, best_score = None, -1.0
+        for sd in seeds:
+            p = pts[sd]
+            d = dirs[sd].copy() if oriented[sd] else p / max(np.hypot(*p), 1e-6)
+            if d @ p < 0:
+                d = -d                                    # point away from the car
+            chain, used = [sd], np.zeros(n, bool)
+            used[sd] = True
+            while True:
+                v = pts - p
+                L = np.hypot(v[:, 0], v[:, 1])
+                u = v / np.maximum(L, 1e-9)[:, None]
+                cosang = u @ d
+                axis_sin = np.abs(u[:, 0] * dirs[:, 1] - u[:, 1] * dirs[:, 0])
+                ok = ((L > c.path_step_m[0]) & (L < c.path_step_m[1]) & (cosang > cos_turn)
+                      & (~oriented | (axis_sin < sin_axis)) & ~used)
+                if not ok.any():
+                    break
+                cost = np.where(ok, L * (1 + 3 * (1 - cosang)), np.inf)
+                j = int(np.argmin(cost))
+                dn = u[j]
+                if oriented[j]:
+                    dj = dirs[j] if dirs[j] @ dn >= 0 else -dirs[j]
+                    dn = (dn + dj) / max(np.hypot(*(dn + dj)), 1e-9)
+                d, p = dn, pts[j]
+                chain.append(j)
+                used[j] = True
+            if len(chain) < c.min_dashes:
+                continue
+            score = float((1.0 / (1.0 + pts[chain, 1] / 0.2)).sum())
+            if prior_path is not None and len(prior_path):
+                if np.min(np.hypot(*(prior_path - pts[chain[0]]).T)) > c.prior_gate_m:
+                    score *= 0.5
+            if score > best_score:
+                best, best_score = chain, score
+        if best is None:
+            return None
+
+        P = pts[best]
+        seg = np.hypot(*np.diff(P, axis=0).T)
+        sarc = np.concatenate([[0.0], np.cumsum(seg)])
+        total, k = float(sarc[-1]), len(P)
+        deg = 1 if k <= 2 else 2 if (k < 5 or total < 0.15) else 3
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            px, py = np.polyfit(sarc, P[:, 0], deg), np.polyfit(sarc, P[:, 1], deg)
+        rms = float(np.sqrt(np.mean((np.polyval(px, sarc) - P[:, 0]) ** 2 + (np.polyval(py, sarc) - P[:, 1]) ** 2)))
+        ss = np.arange(0.0, total + 1e-9, 0.01)
+        smooth = np.stack([np.polyval(px, ss), np.polyval(py, ss)], axis=1)
+        # Extend back toward the car along the starting direction.
+        t0 = np.array([np.polyval(np.polyder(px), 0.0), np.polyval(np.polyder(py), 0.0)])
+        t0 /= max(np.hypot(*t0), 1e-9)
+        back = []
+        for b in np.arange(0.01, c.path_back_max_m + 1e-9, 0.01):
+            q = smooth[0] - b * t0
+            if q[1] < 0.0:
+                break
+            back.append(q)
+        path = np.vstack([np.array(back[::-1]).reshape(-1, 2), smooth])
+
+        # Dash pattern: equal spacing (a missed dash doubles one step).
+        pattern = 0.0
+        if k >= c.pattern_min_dashes:
+            med = float(np.median(seg))
+            mult = np.clip(np.round(seg / med), 1, 3)
+            resid = seg / (mult * med) - 1
+            pattern = float(np.exp(-(np.std(resid) / 0.15) ** 2))
+        conf = min(1.0, k / 4) * float(np.exp(-rms / 0.015)) * min(1.0, total / 0.20)
+        return dict(path=path, idx=np.array(best), conf=conf, pattern=pattern, length=total, rms=rms)
 
     def _is_solid(self, poly, pts, mask):
         """Is the marking along the fitted line (near part, where dashes are sharp)
@@ -424,8 +549,19 @@ class Perception:
             conf_shape = self._line_conf(int(inliers.sum()), support, rms, poly, steep_penalty=False)
         else:
             conf_shape = 0.0
+        path_res = None
+        if c.path_mode:
+            path_res = self._fit_path(pts, dirs, elongs, self._path if prior is not None else None)
+            if path_res is not None and path_res["conf"] >= conf_shape:
+                inliers = np.zeros(len(pts), bool)
+                inliers[path_res["idx"]] = True
+                support, conf = pts[inliers], path_res["conf"]
+                conf_shape = conf
+                poly = _poly_from_path(path_res["path"])
+            else:
+                path_res = None
         return dict(conf_shape=conf_shape, road=road, car_road=car_road, labels=labels, ids=ids_ok, pts=pts, peaks=peaks,
-                    poly=poly, inliers=inliers, conf=conf, rejected=rejected, support=support)
+                    poly=poly, inliers=inliers, conf=conf, rejected=rejected, support=support, path=path_res)
 
     def _scan_edges(self, boundary, center_poly):
         """For several rows, walk left/right from the center to the first boundary pixel."""
@@ -488,10 +624,15 @@ class Perception:
                 contrast = float(np.median(cand_det["peaks"][cand_det["inliers"]]))
                 need = c.calib_min_conf_strong if contrast >= 2 * c.calib_min_contrast else c.calib_min_conf
                 ok = contrast >= c.calib_min_contrast and cand_det["conf_shape"] >= need
+                pr = cand_det["path"]
+                if not ok and pr is not None:
+                    # A regular dash pattern counts even at low contrast (floor specks are not regular).
+                    ok = (pr["pattern"] >= c.pattern_min and len(pr["idx"]) >= c.pattern_min_dashes
+                          and pr["conf"] >= c.calib_min_conf_strong and contrast >= c.contrast_min)
             hits = [h for h in self._calib_hits if h is not None]
             if ok and hits:
-                ok = abs(np.polyval(cand_det["poly"], 0.15) - np.polyval(hits[-1][1], 0.15)) < c.calib_max_jump_m
-            self._calib_hits = (self._calib_hits + [(cand, cand_det["poly"]) if ok else None])[-c.calib_window:]
+                ok = float(np.hypot(*(_anchor(cand_det) - hits[-1][1]))) < c.calib_max_jump_m
+            self._calib_hits = (self._calib_hits + [(cand, _anchor(cand_det)) if ok else None])[-c.calib_window:]
             hits = [h for h, _ in filter(None, self._calib_hits)]
             if len(hits) >= c.calib_frames:
                 self.model = RoadModel(np.median([h.lab for h in hits], axis=0),
@@ -511,7 +652,8 @@ class Perception:
 
         # 5. Line from dashes.
         poly, conf = det["poly"], det["conf"]
-        source = "dashes" if poly is not None else "none"
+        path_res = det.get("path")
+        source = "dashes" if (poly is not None or path_res is not None) else "none"
         if conf >= 0.5:
             self._no_dash = 0
             pk = float(np.median(det["peaks"][inliers]))
@@ -539,10 +681,13 @@ class Perception:
                 e_poly = lp + [0, 0, 0, self._half_width] if lp is not None else rp - [0, 0, 0, self._half_width]
                 e_conf = 0.4 * (lc if lp is not None else rc)
             if e_poly is not None and e_conf > conf:   # only if the edges are more trustworthy
-                poly, conf, source = e_poly, e_conf, "edges"
+                poly, conf, source, path_res = e_poly, e_conf, "edges", None
 
         # Temporal smoothing / hold.
-        if poly is not None and conf > 0.05:
+        if path_res is not None and poly is None and conf > 0.05:
+            # The line turns sideways right ahead: only the path describes it.
+            self._poly, self._missing = None, 0
+        elif poly is not None and conf > 0.05:
             a = c.smooth_alpha if self._poly is not None else 1.0
             jump = abs(np.polyval(poly, 0.15) - np.polyval(self._poly, 0.15)) if self._poly is not None else 0
             if jump > 0.06 and conf < 0.6:
@@ -563,8 +708,11 @@ class Perception:
                 m = self.model
                 m.lab = (1 - c.road_adapt_rate) * m.lab + c.road_adapt_rate * sample.mean(axis=0)
 
-        y_max = float(det["support"][:, 1].max()) if source == "dashes" else 0.4
+        y_max = float(det["support"][:, 1].max()) if (source == "dashes" and len(det["support"])) else 0.4
+        self._path = path_res["path"] if path_res is not None else None
         return TrackState(
+            path=None if path_res is None else path_res["path"].copy(),
+            path_len_m=0.0 if path_res is None else float(path_res["length"]),
             line_poly=None if self._poly is None else self._poly.copy(),
             line_conf=float(conf), line_source=source,
             left_edge_poly=lp, right_edge_poly=rp, left_conf=lc, right_conf=rc,
@@ -579,11 +727,14 @@ def draw_line_overlay(frame: np.ndarray, state: TrackState, cam: CameraModel,
                       color=(0, 230, 255), thickness=5) -> np.ndarray:
     """Draw the detected reference line (yellow) on the camera frame (FR-O1)."""
     out = frame
-    if state.line_poly is None:
-        return out
     sx, sy = frame.shape[1] / cam.p.width, frame.shape[0] / cam.p.height
-    ys = np.linspace(0.06, max(0.2, min(state.y_max_m, 0.8)), 40)
-    xs = np.polyval(state.line_poly, ys)
+    if state.path is not None and len(state.path) >= 2:
+        xs, ys = state.path[:, 0], state.path[:, 1]
+    elif state.line_poly is not None:
+        ys = np.linspace(0.06, max(0.2, min(state.y_max_m, 0.8)), 40)
+        xs = np.polyval(state.line_poly, ys)
+    else:
+        return out
     u, v, vis = cam.ground_to_image(xs, ys)
     pts = np.stack([u[vis] * sx, v[vis] * sy], axis=1)
     if len(pts) >= 2:
