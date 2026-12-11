@@ -1,14 +1,15 @@
 """Controller: track state -> Wheel % and Speed %.
 
 Per frame (SRS 3.7):
-  1. Target path = reference line + a sideways offset toward the inside of the
-     upcoming corner (racing line), limited so the car stays well inside the edges.
-  2. Steering: Pure Pursuit - aim at a point on the target path a lookahead
+  1. The planner (control/planner.py) turns the guide line and the drivable road
+     into a racing line and a target speed.
+  2. Steering: Pure Pursuit - aim at a point on the racing line a lookahead
      distance ahead. Shorter lookahead in sharp corners, longer on straights.
-  3. Speed: fast on straights, slower before/in corners and when perception is
-     unsure.
+  3. Speed: the planner's speed, lower when perception is unsure; accelerate
+     smoothly, brake at once.
   4. Driving states: WAITING (at the start: stand still until perception has
-     locked on the line) -> NORMAL -> LOST (line missing or only held from the
+     locked on the line) -> NORMAL -> ROAD (dashed line lost, road still seen:
+     slowly follow the middle of the road) -> LOST (line missing or only held from the
      past: slow to a crawl, keep the last steering) -> OFF_TRACK (no road: crawl
      forward, turn toward where the road was last seen). STOPPED when not racing.
 
@@ -26,6 +27,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .perception import TrackState
+from .planner import Planner, PlannerConfig
 
 
 @dataclass
@@ -39,24 +41,9 @@ class ControllerConfig:
     lookahead_min_m: float = 0.18
     lookahead_max_m: float = 0.35
     lookahead_curv_gain: float = 0.08   # shorter lookahead as |curvature| grows
-    # Racing line.
-    racing_gain_m2: float = 0.004       # offset (m) per unit curvature (1/m)
-    racing_max_m: float = 0.03          # never move more than this from the reference line
-    # Speed profile (Speed %).
+    # Speed (Speed %); the speed along the line is planned by control/planner.py.
     speed_max: float = 60.0
-    speed_min: float = 30.0
-    speed_curv_gain: float = 4.0        # (old curvature rule, used when speed_plan=False)
-    speed_preview_m: float = 0.40       # curvature preview for lookahead / racing offset
-    # Speed plan: look along the whole visible line; at every point the car must be
-    # able to brake down to the speed that point allows (and to an unknown sharp
-    # bend just past the end of what it can see).
-    speed_plan: bool = True
-    speed_pct_per_mps: float = 100 / 1.2   # Speed % per m/s (estimate, see docs/calibration.md)
-    lat_accel_mps2: float = 1.0         # allowed sideways acceleration in bends: v = sqrt(a / curvature)
-    brake_mps2: float = 0.5             # assumed braking
-    lag_s: float = 0.4                  # command latency + motor lag: distance covered before braking starts
-    unseen_curv: float = 13.0           # assume a bend this sharp (1/m) right after the visible line ends
-    plan_min_speed: float = 18.0        # never plan slower than this (Speed %)
+    speed_preview_m: float = 0.40       # curvature preview for the lookahead
     speed_rate_up: float = 3.0          # max Speed % increase per frame (smooth acceleration)
     conf_full: float = 0.6              # at/above this confidence: full speed allowed
     # Driving states.
@@ -69,19 +56,26 @@ class ControllerConfig:
     lost_crawl_frames: int = 10
     slow_conf: float = 0.4              # below this confidence: at most slow_speed
     slow_speed: float = 30.0
-    short_view_m: float = 0.30          # line seen less far ahead than this (sharp bend, crest): slow down
     offtrack_frames: int = 5
     offtrack_road_frac: float = 0.3     # OFF_TRACK only if this little road is near the car (a sharp
                                         # bend also hides road, but the car is still on it)
+    offtrack_nose_frac: float = 0.2     # ...and this little road right in front of the car's nose
     offtrack_speed: float = 18.0
     offtrack_wheel_delta: float = 40.0  # how hard to turn back toward the road
+    road_speed: float = 25.0            # ROAD state: no dashed line, driving on the middle of the seen road
 
 
 class Controller:
-    WAITING, NORMAL, LOST, OFF_TRACK, STOPPED = "WAITING", "NORMAL", "LOST", "OFF_TRACK", "STOPPED"
+    WAITING, NORMAL, ROAD, LOST, OFF_TRACK, STOPPED = "WAITING", "NORMAL", "ROAD", "LOST", "OFF_TRACK", "STOPPED"
 
-    def __init__(self, config: ControllerConfig | None = None):
-        self.cfg = config or ControllerConfig()
+    def __init__(self, config: ControllerConfig | None = None, planner: PlannerConfig | None = None):
+        self.cfg = c = config or ControllerConfig()
+        pc = planner or PlannerConfig()
+        # The car is described once, here; the planner uses the same numbers.
+        pc.wheelbase_m, pc.max_steer_deg = c.wheelbase_m, c.max_steer_deg
+        pc.camera_forward_m, pc.speed_max = c.camera_forward_m, c.speed_max
+        self.planner = Planner(pc)
+        self.plan = None
         self.reset()
 
     def reset(self):
@@ -106,19 +100,6 @@ class Controller:
         delta = np.arctan(2 * c.wheelbase_m * np.sin(alpha) / max(ld, 1e-3))
         return float(np.clip(50 + 50 * delta / np.radians(c.max_steer_deg) + c.steer_trim, 0, 100))
 
-    def _planned_speed(self, k_s, sarc) -> float:
-        """Fastest Speed % from which the car can still slow down in time for every
-        bend it can see, and for a sharp bend just beyond the end of its view."""
-        c = self.cfg
-        v_max = c.speed_max / c.speed_pct_per_mps
-        k = np.append(np.minimum(np.abs(k_s), 20.0), c.unseen_curv)       # last: just past the view
-        s = np.append(sarc, sarc[-1] + 0.01)
-        v_here = np.minimum(np.sqrt(c.lat_accel_mps2 / np.maximum(k, 1e-3)), v_max)
-        v_now = self.speed / c.speed_pct_per_mps
-        d = np.maximum(s - v_now * c.lag_s, 0.0)                          # braking starts after the lag
-        v_ok = np.sqrt(v_here ** 2 + 2 * c.brake_mps2 * d)
-        return float(v_ok.min() * c.speed_pct_per_mps)
-
     @staticmethod
     def _line_points(st: TrackState):
         """The line as points near -> far (X right, Y forward) and how far it was seen."""
@@ -128,18 +109,59 @@ class Controller:
         ys = np.linspace(0.06, y_seen, 40)
         return np.stack([np.polyval(st.line_poly, ys), ys], axis=1), st.y_max_m
 
-    @staticmethod
-    def _curvature_along(pts, sarc, window=0.06):
-        """Signed curvature (1/m, + = bends right) along the points, over ~window meters."""
-        d = np.diff(pts, axis=0)
-        head = np.unwrap(np.arctan2(d[:, 0], d[:, 1]))      # angle from straight ahead, + = right
-        head = np.append(head, head[-1])
-        k = np.zeros(len(pts))
-        for i in range(len(pts)):
-            jj = np.searchsorted(sarc, sarc[i] + window)
-            if jj < len(pts) and sarc[jj] > sarc[i]:
-                k[i] = (head[jj] - head[i]) / (sarc[jj] - sarc[i])
-        return k
+    def _road_at_nose(self, st: TrackState) -> bool:
+        """Is there road right in front of the car (the nearest floor the camera sees)?
+        Inside a sharp bend the camera mostly sees the floor beyond the bend, but the
+        car itself is still on the road: that is not off-track."""
+        c = self.cfg
+        if st.drivable is None or st.bev_grid is None:
+            return False
+        x0, y0, res = st.bev_grid
+        H, W = st.drivable.shape
+        rows = slice(max(0, int((y0 - 0.10) / res)), H)               # 6-10 cm ahead of the camera
+        cols = slice(int((-0.02 - x0) / res), int((0.02 - x0) / res) + 1)   # +-2 cm around the car's axis
+        seen = st.bev_valid[rows, cols]
+        if seen.sum() < 10:
+            return False
+        return float(st.drivable[rows, cols][seen].mean()) >= c.offtrack_nose_frac
+
+    def _follow(self, st: TrackState, pts: np.ndarray, conf: float, cap: float):
+        """Plan along a guide line (dashed line or road middle) and drive the plan."""
+        c = self.cfg
+        self.plan = plan = self.planner.plan(st, pts, self.speed)
+        line, k_s = plan.line, plan.curvature
+        sarc = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))])
+        near, far = sarc <= 0.20, sarc <= c.speed_preview_m
+        kappa_near = float(np.abs(k_s[near]).max()) if near.any() else 0.0
+        kappa_far = float(np.abs(k_s[far]).max()) if far.any() else 0.0
+        kappa = max(kappa_near, kappa_far)
+
+        # Lookahead point on the racing line: the first point at distance >= lookahead
+        # from the rear axle, within the seen range.
+        ld = float(np.clip(c.lookahead_max_m / (1 + c.lookahead_curv_gain * kappa),
+                           c.lookahead_min_m, c.lookahead_max_m))
+        dist = np.hypot(line[:, 0], line[:, 1] + c.camera_forward_m)
+        j = int(np.argmax(dist >= ld)) if (dist >= ld).any() else len(line) - 1
+        x_goal, y_goal = line[j]
+        new_wheel = self._wheel_for_point(float(x_goal), float(y_goal))
+        # Trust a weak measurement less: move only part of the way toward its steering.
+        trust = float(np.clip(conf / c.conf_full, 0.3, 1.0))
+        self.wheel += trust * (new_wheel - self.wheel)
+        # Remember where the guide was and where the track was going (for recovery).
+        rng = np.hypot(pts[:, 0], pts[:, 1])
+        i_now = int(np.argmin(np.abs(rng - 0.1)))
+        if abs(pts[i_now, 0]) > 0.005:
+            self._last_side = float(np.sign(pts[i_now, 0]))
+        i_far = int(np.argmin(np.abs(rng - 0.3)))
+        if i_far > i_now and conf >= c.slow_conf:
+            dx, dy = pts[i_far] - pts[i_now]
+            self._track_head = float(np.arctan2(dx, dy))
+
+        # Speed: the planner's speed, lower for low confidence; accelerate smoothly.
+        target = min(plan.speed * float(np.clip(conf / c.conf_full, 0.4, 1.0)), cap)
+        self.speed = min(target, self.speed + c.speed_rate_up)            # brake at once, accelerate smoothly
+        self.debug = {"lookahead": ld, "kappa": kappa, "goal": (float(x_goal), float(y_goal)),
+                      "edges_trusted": plan.edges_trusted, "too_sharp": plan.too_sharp}
 
     def step(self, st: TrackState, racing: bool = True, dt: float = 1 / 25) -> tuple[float, float]:
         c = self.cfg
@@ -173,8 +195,21 @@ class Controller:
                 return self.wheel, self.speed
             self._locked = True
 
+        # Road: the dashed line is lost (typical inside a sharp bend, where the dashes
+        # leave the view) or the view looks off-track, but the drivable road is still
+        # seen ahead: keep driving, slowly, on the middle of the road. The road edges
+        # are the walls; the dashed line is only the guide.
+        off = (not st.road_visible) and st.road_conf < c.offtrack_road_frac and not self._road_at_nose(st)
+        line_ok = st.has_line() and st.line_conf >= c.lost_conf and st.line_source != "hold"
+        if not line_ok or off:
+            road = self.planner.road_guide(st)
+            if road is not None:
+                self.state = self.ROAD
+                self._no_road, self._lost = 0, 0
+                self._follow(st, road, conf=c.conf_full, cap=c.road_speed)
+                return self.wheel, self.speed
+
         # Off-track: no road under / ahead of the car for a few frames.
-        off = (not st.road_visible) and st.road_conf < c.offtrack_road_frac
         self._no_road = self._no_road + 1 if off else 0
         if self._no_road >= c.offtrack_frames:
             self.state = self.OFF_TRACK
@@ -200,54 +235,10 @@ class Controller:
         self._lost = 0
 
         self.state = self.NORMAL
-        pts, view_len = self._line_points(st)
-        seg = np.hypot(*np.diff(pts, axis=0).T)
-        sarc = np.concatenate([[0.0], np.cumsum(seg)])
-        k_s = self._curvature_along(pts, sarc)
-        near, far = sarc <= 0.20, sarc <= c.speed_preview_m
-        kappa_near = float(k_s[near][np.argmax(np.abs(k_s[near]))]) if near.any() else 0.0
-        kappa_far = float(k_s[far][np.argmax(np.abs(k_s[far]))]) if far.any() else 0.0
-        kappa = max(abs(kappa_near), abs(kappa_far))
-
-        # 1-2. Lookahead point on the racing line: the first line point at distance
-        # >= lookahead from the rear axle, within the seen range.
-        ld = float(np.clip(c.lookahead_max_m / (1 + c.lookahead_curv_gain * kappa),
-                           c.lookahead_min_m, c.lookahead_max_m))
-        dist = np.hypot(pts[:, 0], pts[:, 1] + c.camera_forward_m)
-        j = int(np.argmax(dist >= ld)) if (dist >= ld).any() else len(pts) - 1
-        offset = float(np.clip(c.racing_gain_m2 * kappa_far, -c.racing_max_m, c.racing_max_m))
-        t = pts[min(j + 1, len(pts) - 1)] - pts[max(j - 1, 0)]
-        t = t / max(np.hypot(*t), 1e-9)
-        normal_right = np.array([t[1], -t[0]])          # offset toward the inside of the bend
-        x_goal, y_goal = pts[j] + offset * normal_right
-        new_wheel = self._wheel_for_point(float(x_goal), float(y_goal))
-        # Trust a weak measurement less: move only part of the way toward its steering.
-        trust = float(np.clip(st.line_conf / c.conf_full, 0.3, 1.0))
-        self.wheel += trust * (new_wheel - self.wheel)
-        rng = np.hypot(pts[:, 0], pts[:, 1])
-        i_now = int(np.argmin(np.abs(rng - 0.1)))
-        if abs(pts[i_now, 0]) > 0.005:
-            self._last_side = float(np.sign(pts[i_now, 0]))
-        i_far = int(np.argmin(np.abs(rng - 0.3)))
-        if i_far > i_now and st.line_conf >= c.slow_conf:
-            dx, dy = pts[i_far] - pts[i_now]
-            self._track_head = float(np.arctan2(dx, dy))
-
-        # 3. Speed: slow for corners ahead and for low confidence; accelerate smoothly.
-        if c.speed_plan:
-            target = self._planned_speed(k_s, sarc)
-            target *= float(np.clip(st.line_conf / c.conf_full, 0.4, 1.0))
-            target = float(np.clip(target, c.plan_min_speed, c.speed_max))
-        else:
-            target = c.speed_max - c.speed_curv_gain * kappa
-            target *= float(np.clip(st.line_conf / c.conf_full, 0.4, 1.0))
-            target *= float(np.clip(view_len / c.short_view_m, 0.5, 1.0))     # short view: sharp bend ahead
-            target = float(np.clip(target, c.speed_min, c.speed_max))
+        pts, _ = self._line_points(st)
+        cap = c.speed_max
         if st.line_conf < c.slow_conf or st.line_source != "dashes":
-            # Weak line, or one guessed from the road edges (typical inside a sharp
-            # bend, where the dashes leave the view): slow.
-            target = min(target, c.slow_speed)
-        self.speed = min(target, self.speed + c.speed_rate_up)            # brake at once, accelerate smoothly
-
-        self.debug = {"lookahead": ld, "offset": offset, "kappa": kappa, "goal": (float(x_goal), float(y_goal))}
+            # Weak line, or one guessed from the road edges: slow.
+            cap = c.slow_speed
+        self._follow(st, pts, conf=st.line_conf, cap=cap)
         return self.wheel, self.speed

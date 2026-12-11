@@ -220,6 +220,7 @@ recording, benchmark) · `webapp/`.
 |---|---|---|
 | WAITING | Start, until the line is seen confidently for a few frames | Stand still (later: creep forward, only along a seen line) |
 | NORMAL | Line seen, good confidence | Control loop |
+| ROAD | Dashed line lost (e.g. inside a sharp bend), drivable road still seen ahead | Slow; plan along the middle of the seen road (the edges are the walls) |
 | LOST | Line missing or weak | Slow down, keep last heading, then crawl |
 | OFF-TRACK | Little road near the car | Crawl forward, turning in the direction the track was going |
 | STOPPED | Not started, race over, emergency stop, error | Speed 0, wheel 50% |

@@ -88,3 +88,18 @@ def test_stopped_when_not_racing():
     drive(c, state(arc(0)), 30)
     wheel, speed = c.step(state(arc(0)), racing=False)
     assert (wheel, speed) == (50.0, 0.0)
+
+
+def test_not_off_track_while_road_is_right_in_front():
+    """Inside a sharp bend the camera mostly sees floor, but the car is on the road."""
+    cfg = ControllerConfig()
+    c = Controller(cfg)
+    drive(c, state(arc(6.0)), 30)
+    H, W = 370, 350
+    blind = state(None, road=False)
+    blind.drivable = np.zeros((H, W), bool)
+    blind.drivable[-20:, 165:186] = True            # only the road just ahead of the nose
+    blind.bev_valid = np.ones((H, W), bool)
+    blind.bev_grid = (-0.35, 0.8, 0.002)
+    drive(c, blind, cfg.offtrack_frames + 3)
+    assert c.state != Controller.OFF_TRACK

@@ -81,7 +81,8 @@ leaving the track.
 6. **Learning**: race to race the car learns itself (real speed, turning
    radius, latency); lap to lap it learns the track and raises the speed only
    where the last lap was clean.
-7. **Recovery**: wait for a confident line before moving; if the line is lost,
+7. **Recovery**: wait for a confident line before moving; if the line is lost but
+   the road is seen, drive slowly on the middle of the road; if both are lost,
    slow down; if off the track, crawl forward turning the way the track went.
 8. **Simulation first**: develop and tune everything in our own simulator,
    then adapt to the real car.
