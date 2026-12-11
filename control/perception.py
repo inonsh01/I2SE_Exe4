@@ -92,6 +92,11 @@ class PerceptionConfig:
     pattern_min: float = 0.7
     pattern_min_dashes: int = 4
     streak_bin_m: float = 0.02      # sampling step along a long streak that extends the line
+    # Weak dash evidence, usable only inside a dash chain (path mode): round blobs
+    # (small square dashes blurred) and pieces of streaks (close dashes blurred
+    # together) that have road on both sides.
+    weak_min_elong: float = 1.0
+    weak_weight: float = 0.5        # a weak point counts this much toward the chain's confidence
     solid_duty: float = 0.85        # painted fraction above which a "dash chain" is a solid line
     solid_check_max_y_m: float = 0.30
     solid_check_min_m: float = 0.08
@@ -330,7 +335,7 @@ class Perception:
         poly, rms = _fit_poly(Y[best], X[best])
         return poly, best, rms
 
-    def _fit_path(self, pts, dirs, elongs, prior_path):
+    def _fit_path(self, pts, dirs, elongs, prior_path, strong=None):
         """Chain dashes into a path: start at a dash near the car, repeatedly step to
         the next dash ahead (close, small turn, dash pointing along the step).
         Returns dict(path, idx, conf, pattern, length) or None."""
@@ -338,6 +343,8 @@ class Perception:
         n = len(pts)
         if n < c.min_dashes:
             return None
+        if strong is None:
+            strong = np.ones(n, bool)
         oriented = (elongs >= 2.0) & (pts[:, 1] < c.orient_max_y_m)
         cos_turn = np.cos(np.radians(c.path_max_turn_deg))
         sin_axis = np.sin(np.radians(c.max_angle_deg))
@@ -372,9 +379,10 @@ class Perception:
                 d, p = dn, pts[j]
                 chain.append(j)
                 used[j] = True
-            if len(chain) < c.min_dashes:
+            if len(chain) < c.min_dashes or not strong[chain].any():
                 continue
-            score = float((1.0 / (1.0 + pts[chain, 1] / 0.2)).sum())
+            wts = np.where(strong[chain], 1.0, c.weak_weight)
+            score = float((wts / (1.0 + pts[chain, 1] / 0.2)).sum())
             if prior_path is not None and len(prior_path):
                 if np.min(np.hypot(*(prior_path - pts[chain[0]]).T)) > c.prior_gate_m:
                     score *= 0.5
@@ -405,14 +413,17 @@ class Perception:
             back.append(q)
         path = np.vstack([np.array(back[::-1]).reshape(-1, 2), smooth])
 
-        # Dash pattern: equal spacing (a missed dash doubles one step).
+        # Dash pattern: equal spacing between the real dashes (a missed dash doubles one step).
+        st = strong[np.array(best)]
         pattern = 0.0
-        if k >= c.pattern_min_dashes:
-            med = float(np.median(seg))
-            mult = np.clip(np.round(seg / med), 1, 3)
-            resid = seg / (mult * med) - 1
+        if st.sum() >= c.pattern_min_dashes:
+            sg = np.diff(sarc[st])
+            med = float(np.median(sg))
+            mult = np.clip(np.round(sg / med), 1, 3)
+            resid = sg / (mult * med) - 1
             pattern = float(np.exp(-(np.std(resid) / 0.15) ** 2))
-        conf = min(1.0, k / 4) * float(np.exp(-rms / 0.015)) * min(1.0, total / 0.20)
+        k_eff = float(st.sum() + c.weak_weight * (~st).sum())
+        conf = min(1.0, k_eff / 4) * float(np.exp(-rms / 0.015)) * min(1.0, total / 0.20)
         return dict(path=path, idx=np.array(best), conf=conf, pattern=pattern, length=total, rms=rms)
 
     def _is_solid(self, poly, pts, mask):
@@ -471,7 +482,7 @@ class Perception:
         min_area = (c.dash_len_m[0] * 0.002) / res ** 2
         H, W = mask.shape
         pad = self._ring_px + 1
-        pts, dirs, elongs, peaks, ids_ok, rejected, streak = [], [], [], [], [], [], []
+        pts, dirs, elongs, peaks, ids_ok, rejected, streak, weak = [], [], [], [], [], [], [], []
         for i in range(1, n):
             x0, y0, w, h, area = stats[i]
             cx, cy = cents[i]
@@ -499,12 +510,22 @@ class Perception:
                 gx, gy = self.xs[0] + (xa + xx) * res, self.ys[0] - (ya + yy) * res
                 ok = gy <= c.dash_max_y_m
                 b = np.floor(gy[ok] / c.streak_bin_m)
+                nrm = np.array([d[1], -d[0]]) if d[1] >= 0 else np.array([-d[1], d[0]])
+                side = width_m / 2 + c.dash_ring_m
                 for bb in np.unique(b):
-                    streak.append((gx[ok][b == bb].mean(), gy[ok][b == bb].mean()))
+                    q = np.array([gx[ok][b == bb].mean(), gy[ok][b == bb].mean()])
+                    streak.append(tuple(q))
+                    l, r = q - side * nrm, q + side * nrm
+                    if (car_road[self._row(l[1]), self._col(np.array(l[0]))]
+                            and car_road[self._row(r[1]), self._col(np.array(r[0]))]):
+                        weak.append((q[0], q[1], d[0] if d[1] >= 0 else -d[0], abs(d[1]),
+                                     3.0, float(con[ya:yb, xa:xb][comp].max())))
                 rejected.append((xm, ym, "streak"))
                 continue
-            if ym > c.dash_max_y_m or not (c.dash_len_m[0] <= length_m <= len_max
-                                           and width_m <= c.dash_width_max_m and elong >= c.dash_min_elong):
+            size_ok = (ym <= c.dash_max_y_m and c.dash_len_m[0] <= length_m <= len_max
+                       and width_m <= c.dash_width_max_m)
+            is_weak = size_ok and c.weak_min_elong <= elong < c.dash_min_elong
+            if not size_ok or (elong < c.dash_min_elong and not is_weak):
                 rejected.append((xm, ym, "shape"))
                 continue
             peak = float(con[ya:yb, xa:xb][comp].max())
@@ -514,6 +535,11 @@ class Perception:
             ring = cv2.dilate(comp.astype(np.uint8), self._ring_kernel).astype(bool) & ~comp
             if ring.sum() == 0 or car_road[ya:yb, xa:xb][ring].mean() < c.dash_ring_road_frac:
                 rejected.append((xm, ym, "ring"))
+                continue
+            if is_weak:
+                dd = d if d[1] >= 0 else -d
+                weak.append((xm, ym, dd[0], dd[1], elong, peak))
+                rejected.append((xm, ym, "round"))
                 continue
             pts.append((xm, ym))
             dirs.append(d if d[1] >= 0 else -d)
@@ -551,11 +577,18 @@ class Perception:
             conf_shape = 0.0
         path_res = None
         if c.path_mode:
-            path_res = self._fit_path(pts, dirs, elongs, self._path if prior is not None else None)
+            W = np.array(weak).reshape(-1, 6)
+            all_pts = np.vstack([pts, W[:, :2]])
+            all_dirs = np.vstack([dirs, W[:, 2:4]])
+            all_el = np.concatenate([elongs, W[:, 4]])
+            strong = np.arange(len(all_pts)) < len(pts)
+            path_res = self._fit_path(all_pts, all_dirs, all_el, self._path if prior is not None else None, strong)
             if path_res is not None and path_res["conf"] >= conf_shape:
+                idx = path_res["idx"]
                 inliers = np.zeros(len(pts), bool)
-                inliers[path_res["idx"]] = True
-                support, conf = pts[inliers], path_res["conf"]
+                inliers[idx[idx < len(pts)]] = True
+                support, conf = all_pts[idx], path_res["conf"]
+                path_res["peaks"] = np.concatenate([peaks, W[:, 5]])[idx]
                 conf_shape = conf
                 poly = _poly_from_path(path_res["path"])
             else:
@@ -624,11 +657,19 @@ class Perception:
                 contrast = float(np.median(cand_det["peaks"][cand_det["inliers"]]))
                 need = c.calib_min_conf_strong if contrast >= 2 * c.calib_min_contrast else c.calib_min_conf
                 ok = contrast >= c.calib_min_contrast and cand_det["conf_shape"] >= need
-                pr = cand_det["path"]
-                if not ok and pr is not None:
-                    # A regular dash pattern counts even at low contrast (floor specks are not regular).
-                    ok = (pr["pattern"] >= c.pattern_min and len(pr["idx"]) >= c.pattern_min_dashes
-                          and pr["conf"] >= c.calib_min_conf_strong and contrast >= c.contrast_min)
+            pr = cand_det["path"] if cand_det is not None else None
+            if not ok and pr is not None:
+                n_strong = int(cand_det["inliers"].sum())
+                # Weak points help to drive, not to decide that a dashed line exists at all
+                # (floor specks + blobs can line up): calibration needs 4 real dashes.
+                enough = n_strong >= 4
+            if not ok and pr is not None and enough:
+                pc = float(np.median(pr["peaks"]))
+                need = c.calib_min_conf_strong if pc >= 2 * c.calib_min_contrast else c.calib_min_conf
+                ok = pc >= c.calib_min_contrast and pr["conf"] >= need
+                # A regular dash pattern counts even at low contrast (floor specks are not regular).
+                ok = ok or (pr["pattern"] >= c.pattern_min and pr["conf"] >= c.calib_min_conf_strong
+                            and pc >= c.contrast_min)
             hits = [h for h in self._calib_hits if h is not None]
             if ok and hits:
                 ok = float(np.hypot(*(_anchor(cand_det) - hits[-1][1]))) < c.calib_max_jump_m
