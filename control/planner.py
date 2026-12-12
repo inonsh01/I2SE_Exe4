@@ -48,6 +48,8 @@ class PlannerConfig:
     road_max_turn_deg: float = 30.0     # per step
     road_min_len_m: float = 0.08        # shorter than this: no road guide
     road_half_default_m: float = 0.09   # half road width until one has been seen
+    road_gap_m: float = 0.06            # bridge a gap this long if the road goes on after it
+                                        # (the checkered start line looks like a hole)
     # Racing line (elastic band).
     band_iters: int = 150
     band_gain: float = 0.5
@@ -192,19 +194,25 @@ class Planner:
 
         y_start = y0 - (H - 1) * res + 0.01                     # first row the map covers
         p, h = np.array([0.0, y_start]), heading
-        pts = []
+        pts, n_found = [], 0
+        gap, max_gap = 0, int(round(c.road_gap_m / c.road_step_m))
         turn = np.radians(c.road_max_turn_deg)
         for _ in range(int(c.road_max_len_m / c.road_step_m) + 1):
             q = p + (c.road_step_m if pts else 0.0) * np.array([np.sin(h), np.cos(h)])
             n = np.array([np.cos(h), -np.sin(h)])               # right of the heading
             seen, drv = cells(q[None, :] + span[:, None] * n[None, :])
-            if not drv.any():
-                break
             mid = len(span) // 2
             idx = np.nonzero(drv)[0]
-            k = idx[np.argmin(np.abs(idx - mid))]               # the drivable run nearest to q
-            if abs(span[k]) > 0.04:
-                break                                           # the road is not where we are going
+            k = idx[np.argmin(np.abs(idx - mid))] if len(idx) else None    # drivable run nearest to q
+            if k is None or abs(span[k]) > 0.04:
+                # No road here. A short gap (start line) is bridged straight ahead if the
+                # road goes on after it; otherwise the guide ends.
+                if gap < max_gap:
+                    gap += 1
+                    pts.append(q)
+                    p = q
+                    continue
+                break
             lo = k
             while lo > 0 and drv[lo - 1]:
                 lo -= 1
@@ -231,6 +239,8 @@ class Planner:
                 c_pt = p + c.road_step_m * np.array([np.sin(h), np.cos(h)])
             pts.append(c_pt)
             p = c_pt
+            gap, n_found = 0, len(pts)
+        pts = pts[:n_found]                                     # never end on a bridged gap
         if len(pts) < 2 or (len(pts) - 1) * c.road_step_m < c.road_min_len_m:
             return None
         return np.array(pts)

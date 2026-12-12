@@ -63,3 +63,29 @@ def test_no_line_on_an_empty_floor():
     perc = Perception()
     confident = sum(perc.process(floor).line_conf >= 0.5 for _ in range(30))
     assert confident == 0
+
+
+def test_start_line_is_seen():
+    tr = make_track("snake", "dark_mat", seed=0)
+    sim = Simulator(tr, CameraParams(), seed=0)
+    cl = tr.centerline
+    step = np.hypot(*np.diff(cl[:2], axis=0)[0])
+
+    def frame_before(dist):
+        back = int(round(dist / step))
+        p0, p1 = cl[-back], cl[-back + 1]
+        return sim.reset(pose=(float(p0[0]), float(p0[1]), float(np.arctan2(p1[1] - p0[1], p1[0] - p0[0]))))[0]
+
+    perc = Perception()
+    for d in np.arange(0.60, 0.14, -0.01):               # drive up to 15 cm before the start line
+        st = perc.process(frame_before(d))
+    assert st.start_line and 0.03 < st.start_dist_m < 0.3
+    assert st.debug["start_mask"].any()
+
+
+def test_no_start_line_on_a_plain_track():
+    tr = make_track("snake", "dark_mat", seed=0)
+    sim = Simulator(tr, CameraParams(), seed=0)
+    p0, p1 = tr.centerline[300], tr.centerline[301]           # far from the start line
+    frame, _ = sim.reset(pose=(float(p0[0]), float(p0[1]), float(np.arctan2(p1[1] - p0[1], p1[0] - p0[0]))))
+    assert not run(Perception(), frame).start_line

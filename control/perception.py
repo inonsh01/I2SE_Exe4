@@ -97,8 +97,17 @@ class PerceptionConfig:
     # together) that have road on both sides.
     weak_min_elong: float = 1.0
     weak_weight: float = 0.5        # a weak point counts this much toward the chain's confidence
-    # Drivable map for the controller's road guard.
+    # Drivable map for the planner.
     car_half_width_m: float = 0.025
+    # Checkered start line: squares of plain black / white (no color), side 1-5 cm,
+    # at least 3 of them close together. Counts as road.
+    start_chroma_max: float = 25.0      # |a, b| distance from grey (Lab, 0-255 scale)
+    start_bright_L: float = 150.0
+    start_dark_L: float = 80.0
+    start_sq_min_m: float = 0.01
+    start_sq_max_m: float = 0.05
+    start_min_squares: int = 3
+    start_max_y_m: float = 0.35         # farther rows are smeared in the bird's-eye view
     solid_duty: float = 0.85        # painted fraction above which a "dash chain" is a solid line
     solid_check_max_y_m: float = 0.30
     solid_check_min_m: float = 0.08
@@ -126,8 +135,9 @@ class TrackState:
     right_conf: float
     road_visible: bool
     road_conf: float
-    start_line: bool = False         # P1: not implemented yet
+    start_line: bool = False         # a checkered start line is seen ahead
     start_conf: float = 0.0
+    start_dist_m: float = float("nan")   # how far ahead (Y) its nearest part is
     dashes: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
     y_max_m: float = 0.0             # how far ahead the line is supported by data
     path: np.ndarray | None = None   # (N, 2) X,Y points along the line, near -> far, 1 cm apart (path mode)
@@ -455,6 +465,60 @@ class Perception:
         steep = 1.0 if (t < 1 or not steep_penalty) else 1.0 / t
         return min(1.0, n_in / 4) * float(np.exp(-rms / 0.015)) * min(1.0, span / 0.20) * steep
 
+    def _start_line(self, lab8, road):
+        """Checkered start line in the bird's-eye view: plain (no color) bright or dark
+        squares that are not road, about square, 1-5 cm, at least 3 close together.
+        Returns (mask of the checkered area, number of squares, nearest Y in m)."""
+        if not hasattr(self, "_start_near"):
+            self._start_near = (self.ys <= self.cfg.start_max_y_m)[:, None] & np.ones((1, len(self.xs)), bool)
+        c = self.cfg
+        res = c.bev_res_m
+        a = lab8[..., 1].astype(np.int16) - 128
+        b = lab8[..., 2].astype(np.int16) - 128
+        grey = (np.abs(a) + np.abs(b)) < c.start_chroma_max
+        L = lab8[..., 0]
+        lo, hi = (c.start_sq_min_m / res) ** 2 * 0.5, (c.start_sq_max_m / res) ** 2 * 1.2
+        squares = []
+        for t_id, tone in enumerate(((L > c.start_bright_L), (L < c.start_dark_L))):
+            m = (tone & grey & self.valid & ~road & self._start_near).astype(np.uint8)
+            n, lab, stats, cent = cv2.connectedComponentsWithStats(m, connectivity=4)
+            for i in range(1, n):
+                x, y, w, h, area = stats[i]
+                if not (lo <= area <= hi):
+                    continue
+                pts = cv2.findNonZero((lab[y:y + h, x:x + w] == i).astype(np.uint8))
+                (_, _), (rw, rh), _ = cv2.minAreaRect(pts)        # squares may be turned
+                if min(rw, rh) < 1 or max(rw, rh) > 2.5 * min(rw, rh) or area < 0.6 * rw * rh:
+                    continue
+                squares.append((cent[i], np.sqrt(area), i, lab, t_id))
+        mask = np.zeros(road.shape, bool)
+        if len(squares) < c.start_min_squares:
+            return mask, 0, float("nan")
+        cs = np.array([q[0] for q in squares])
+        size = np.array([q[1] for q in squares])
+        tone = np.array([q[4] for q in squares])
+        d = np.hypot(*(cs[:, None, :] - cs[None, :, :]).transpose(2, 0, 1))
+        sz = np.maximum(size[:, None], size[None, :])
+        other = (tone[:, None] != tone[None, :])
+        # A checker alternates: every square touches a square of the other tone side by
+        # side, and a square of its own tone across a corner.
+        side_other = ((d < 1.6 * sz) & other).any(1)
+        corner_same = ((d < 2.2 * sz) & ~other & (d > 0)).any(1)
+        ok = side_other & corner_same
+        keep = [q for q, k in zip(squares, ok) if k]
+        if len(keep) < c.start_min_squares or len({q[4] for q in keep}) < 2:
+            return mask, 0, float("nan")
+        for _, _, i, lab, _ in keep:
+            mask |= lab == i
+        pts = cv2.findNonZero(mask.astype(np.uint8))
+        hull = cv2.convexHull(pts)
+        filled = np.zeros(road.shape, np.uint8)
+        cv2.fillConvexPoly(filled, hull, 1)
+        k = int(np.median([q[1] for q in keep]) / 2) | 1
+        filled = cv2.dilate(filled, np.ones((k, k), np.uint8)).astype(bool) & self.valid
+        y_near = float(self.ys[np.nonzero(filled.any(1))[0].max()])
+        return filled, len(keep), y_near
+
     def _detect(self, model, labf, L, cache, prior):
         """Road mask + dashes + dash line for one road model."""
         c = self.cfg
@@ -759,8 +823,13 @@ class Perception:
 
         y_max = float(det["support"][:, 1].max()) if (source == "dashes" and len(det["support"])) else 0.4
         self._path = path_res["path"] if path_res is not None else None
+        # The checkered start line is road (its squares would look like a hole). Its
+        # detection is strict (alternating black/white squares, near the car only),
+        # because a false one would turn floor into road.
+        start_mask, n_sq, start_y = self._start_line(lab8, road)
         k_close = int(round(0.03 / c.bev_res_m)) | 1
-        drv = cv2.morphologyEx((road | dash_mask).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((k_close, k_close), np.uint8))
+        drv = cv2.morphologyEx((road | dash_mask | start_mask).astype(np.uint8), cv2.MORPH_CLOSE,
+                               np.ones((k_close, k_close), np.uint8))
         k_m = 2 * int(round(c.car_half_width_m / c.bev_res_m)) + 1
         drv = cv2.erode(drv, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_m, k_m))).astype(bool)
         return TrackState(
@@ -772,7 +841,8 @@ class Perception:
             left_edge_poly=lp, right_edge_poly=rp, left_conf=lc, right_conf=rc,
             road_visible=road_frac > 0.3 and self._no_dash < c.recalib_after, road_conf=road_frac,
             dashes=dash_pts, y_max_m=y_max,
-            debug={"bev": bev, "road": road, "dash_mask": dash_mask, "boundary": boundary,
+            start_line=n_sq >= c.start_min_squares, start_conf=float(min(1.0, n_sq / 6)), start_dist_m=start_y,
+            debug={"bev": bev, "road": road, "dash_mask": dash_mask, "boundary": boundary, "start_mask": start_mask,
                    "rejected": det["rejected"], "inliers": inliers},
         )
 

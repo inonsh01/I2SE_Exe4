@@ -126,7 +126,7 @@ command-sink interfaces, so perception and control never know which one is in us
 | FR-P9 | Output a **track state** per frame: line points, lateral offset, heading angle, curvature ahead, edge positions, road-visible flag, start-line flag – **each with a confidence 0–1**. | P0 |
 | FR-P10 | Identical code for car, video and simulator. | P0 |
 | FR-P11 | Estimate curvature ahead (straight / left / right, how sharp). | P1 |
-| FR-P12 | Detect the checkered start/finish line. | P1 |
+| FR-P12 | Detect the checkered start/finish line (black/white squares that alternate); it counts as road. | P1 |
 | FR-P13 | Fall back to edges when the center line is unreliable, and vice versa. | P1 |
 
 ### 3.2 Control

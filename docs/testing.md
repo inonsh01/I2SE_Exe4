@@ -15,7 +15,8 @@ Quick check while working: `python tools/benchmark.py --quick` (6 tracks, 30 s, 
 | File | Checks |
 |---|---|
 | `test_controller.py` | Hand-made perception outputs, no images: waits until the line is confident; never moves without a line; steers toward the line; slower before a sharp bend and when unsure; slows when the line is lost; off-track recovery turns the way the track went; stops when not racing. |
-| `test_perception.py` | Simulator frames vs ground truth: finds the dashed line within 2 cm (15 cm ahead); the drivable-road map covers the road and not beyond its edges; no line on an empty floor. |
+| `test_perception.py` | Simulator frames vs ground truth: finds the dashed line within 2 cm (15 cm ahead); the drivable-road map covers the road and not beyond its edges; no line on an empty floor; the checkered start line is seen 15 cm ahead, and not on a plain track. |
+| `test_planner.py` | Hand-made road map: the racing line stays in the corridor, cuts toward the inside, is straighter than the guide line; an impossibly wide road is not trusted; slower before a bend the car cannot take. |
 | `test_race.py` | A 30 s closed-loop race on the oval: at least one lap, no off-track. |
 
 Known gap (marked `xfail`): on the white-board style the road looks like the floor
@@ -48,3 +49,14 @@ No ground truth, so two indirect measures:
 Simulator, 12 tracks: 10 with 0 off-track; random6 2 and random9 4 off-track;
 random7 waits at the start (its dashes are too faint to lock on safely).
 Track videos ~78% confident; videos without a track 0%.
+
+## Results log
+
+| Date | Change | Off-track (12 tracks) | Clean tracks | Laps | Track videos | No-track videos |
+|---|---|---|---|---|---|---|
+| 2026-12-11 | Baseline after cleanup | 6 | 10/12 | 49 | 76.7% | 0% |
+| 2026-12-11 | Planner + ROAD state + nose rule | 4 | 10/12 | 44 | 76.7% | 0% |
+| 2026-12-12 | Start line counts as road; road middle preferred over edge fits | 2 | 10/12 | 47 | 76.7% | 0% |
+
+Start-line detection on the real videos (strict: alternating black/white squares, within
+35 cm): 7 of ~10,000 frames, some on the real start line, some on red/white curbs.

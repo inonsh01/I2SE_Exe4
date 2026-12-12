@@ -60,6 +60,8 @@ class ControllerConfig:
     offtrack_road_frac: float = 0.3     # OFF_TRACK only if this little road is near the car (a sharp
                                         # bend also hides road, but the car is still on it)
     offtrack_nose_frac: float = 0.2     # ...and this little road right in front of the car's nose
+    start_line_near_m: float = 0.20     # a start line seen this close: the car is about to drive over it...
+    start_line_frames: int = 15         # ...for this many frames it is not off-track (squares look like a hole)
     offtrack_speed: float = 18.0
     offtrack_wheel_delta: float = 40.0  # how hard to turn back toward the road
     road_speed: float = 25.0            # ROAD state: no dashed line, driving on the middle of the seen road
@@ -82,6 +84,7 @@ class Controller:
         self.state = self.STOPPED
         self.wheel, self.speed = 50.0, 0.0
         self._no_road = 0
+        self._start_recent = 0      # frames left while driving over a start line seen just ahead
         self._locked = False       # perception has locked on the line at least once
         self._lock_count = 0
         self._wait = 0
@@ -199,9 +202,15 @@ class Controller:
         # leave the view) or the view looks off-track, but the drivable road is still
         # seen ahead: keep driving, slowly, on the middle of the road. The road edges
         # are the walls; the dashed line is only the guide.
-        off = (not st.road_visible) and st.road_conf < c.offtrack_road_frac and not self._road_at_nose(st)
+        if st.start_line and st.start_dist_m < c.start_line_near_m:
+            self._start_recent = c.start_line_frames
+        else:
+            self._start_recent = max(0, self._start_recent - 1)
+        off = ((not st.road_visible) and st.road_conf < c.offtrack_road_frac
+               and not self._road_at_nose(st) and self._start_recent == 0)
         line_ok = st.has_line() and st.line_conf >= c.lost_conf and st.line_source != "hold"
-        if not line_ok or off:
+        # A line guessed from the edge fits is weaker than the middle of the drivable road.
+        if not line_ok or off or st.line_source == "edges":
             road = self.planner.road_guide(st)
             if road is not None:
                 self.state = self.ROAD
