@@ -18,6 +18,7 @@ Quick check while working: `python tools/benchmark.py --quick` (6 tracks, 30 s, 
 | `test_perception.py` | Simulator frames vs ground truth: finds the dashed line within 2 cm (15 cm ahead); the drivable-road map covers the road and not beyond its edges; no line on an empty floor; the checkered start line is seen 15 cm ahead, and not on a plain track. |
 | `test_planner.py` | Hand-made road map: the racing line stays in the corridor, cuts toward the inside, is straighter than the guide line; an impossibly wide road is not trusted; slower before a bend the car cannot take. |
 | `test_car_model.py` | Ego-motion vs the simulator's true motion; learns a slower car that turns worse (0.8 m/s, 22 degrees) and the controller uses it; car profile save/load. |
+| `test_track_memory.py` | Hand-made drive on a known track: the map needs two agreeing laps and puts the bend where it was driven; a false start line mid-lap is ignored; a bend that does not match the map -> not sure; grip rises after clean laps and drops where there was trouble. |
 | `test_race.py` | A 30 s closed-loop race on the oval: at least one lap, no off-track. |
 
 Known gap (marked `xfail`): on the white-board style the road looks like the floor
@@ -60,6 +61,7 @@ Track videos ~78% confident; videos without a track 0%.
 | 2026-12-12 | Start line counts as road; road middle preferred over edge fits | 2 | 10/12 | 47 | 76.7% | 0% |
 | 2026-12-12 | Controller: lookahead goal only ahead of the nearest line point (hairpin / S-bend) | 1 | 11/12 | 47 | 76.7% | 0% |
 | 2026-12-13 | Learning the car from the camera (speed, turning, response time) | 0 | 12/12 | 52 | 76.7% | 0% |
+| 2026-12-13 | Track memory: map after two agreeing laps, bends past the view from the map, grip per stretch | 0 | 12/12 | 57 | 76.7% | 0% |
 
 Start-line detection on the real videos (strict: alternating black/white squares, within
 35 cm): 7 of ~10,000 frames, some on the real start line, some on red/white curbs.
@@ -71,3 +73,7 @@ Other cars (same 12 tracks, car learned during each race):
 | 2026-12-11 | turns worse (22 degrees), not learned | 33 | 6/12 | 42 |
 | 2026-12-13 | turns worse (22 degrees), learned | 3 | 9/12 | 51 |
 | 2026-12-13 | fast (1.8 m/s at 100%), learned | 13 | 8/12 | 58 |
+
+Lap by lap with track memory (60 s): oval 11.7, 10.2, 10.4, 9.4, 8.9, 8.9 s; random1
+9.9, 8.9, 8.8, 7.4, 7.4, 7.3, 7.2 s. Lap 1 learns the car, laps 2-3 build and confirm the
+map, from lap 4 the car knows what is past its view.

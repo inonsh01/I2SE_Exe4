@@ -137,7 +137,7 @@ command-sink interfaces, so perception and control never know which one is in us
 | FR-C3 | Recover from a lost line or leaving the track, forward only (states in 3.7). | P0 |
 | FR-C4 | All tuning parameters in one config file. | P0 |
 | FR-C5 | Racing line: cut toward the inside of corners, staying inside the edges with a margin. | P1 |
-| FR-C6 | Lap memory: learn segments on lap 1; on later laps brake earlier and accelerate harder; re-align at every corner; fall back to reactive driving on mismatch. | P1 |
+| FR-C6 | Lap memory (`control/track_memory.py`): learn the track from the car's own motion; the checkered start line starts every lap; the map is trusted only after two laps of the same length (a false start line mid-lap is ignored); bends past the view come from the map; every stretch keeps a grip factor (up after a clean pass, down after trouble); a bend that does not match the map -> drive without it until the next start line. | P1 |
 | FR-C7 | Learn the car (speed per Speed %, turning radius, steering trim, response time) from the camera while driving (ego-motion in the bird's-eye view); keep it between races (`--car-profile`). | P1 |
 
 ### 3.3 Simulator

@@ -29,6 +29,7 @@ import numpy as np
 from .car_model import CarLearner, CarProfile
 from .perception import TrackState
 from .planner import Planner, PlannerConfig
+from .track_memory import TrackMemory
 
 
 @dataclass
@@ -69,6 +70,8 @@ class ControllerConfig:
     # Learn the car while driving (control/car_model.py): its real speed per Speed %,
     # how sharp it turns, its response time. The planner and steering use what is learned.
     learn_car: bool = True
+    # Learn the track lap to lap (control/track_memory.py; needs learn_car for the motion).
+    track_memory: bool = True
 
 
 class Controller:
@@ -91,6 +94,8 @@ class Controller:
                              steer_trim=c.steer_trim, latency_s=pc.lag_s)
         self.learner = CarLearner(car, wheelbase_m=c.wheelbase_m) if c.learn_car else None
         self._car_version = 0
+        self.memory = TrackMemory() if (c.track_memory and c.learn_car) else None
+        self._last_motion = (0.0, 0.0)
         self.apply_car(car)
         self.reset()
 
@@ -155,7 +160,7 @@ class Controller:
     def _follow(self, st: TrackState, pts: np.ndarray, conf: float, cap: float):
         """Plan along a guide line (dashed line or road middle) and drive the plan."""
         c = self.cfg
-        self.plan = plan = self.planner.plan(st, pts, self.speed)
+        self.plan = plan = self.planner.plan(st, pts, self.speed, self.memory)
         line, k_s = plan.line, plan.curvature
         sarc = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))])
         near, far = sarc <= 0.20, sarc <= c.speed_preview_m
@@ -202,6 +207,15 @@ class Controller:
             if self.learner.version != self._car_version:
                 self._car_version = self.learner.version
                 self.apply_car(self.learner.profile)
+            if self.memory is not None and self._locked:
+                m = self.learner.mot[-1]
+                if m.ok:
+                    self._last_motion = (m.ds, m.dtheta)
+                ds, dth = self._last_motion     # a frame without a measurement: as the last one
+                trouble = self.state in (self.ROAD, self.LOST) or (self.state == self.NORMAL
+                                                                    and st.line_conf < self.cfg.slow_conf)
+                self.memory.update(ds, dth, st.start_line, st.start_dist_m,
+                                   trouble=trouble, off_track=self.state == self.OFF_TRACK)
         return wheel, speed
 
     def _step(self, st: TrackState, racing: bool) -> tuple[float, float]:

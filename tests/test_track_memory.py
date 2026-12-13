@@ -1,0 +1,58 @@
+"""Track memory on a hand-made drive: a track of known length and bends."""
+import numpy as np
+
+from control.track_memory import TrackMemory
+
+LAP = 4.0                       # m
+STEP = 0.02                     # m per frame
+
+
+def bend_at(s):
+    """A test track: straight, then a right bend (curvature 5) from 1.0 to 1.6 m."""
+    return 5.0 if 1.0 <= s % LAP < 1.6 else 0.0
+
+
+def drive(mem, laps, trouble_at=None, false_line_at=None):
+    s = getattr(mem, "_test_s", 0.0)              # where the car is on the test track
+    for _ in range(int(round(laps * LAP / STEP))):
+        on_line = (s % LAP) < 0.04
+        line = on_line or (false_line_at is not None and abs(s % LAP - false_line_at) < 0.04)
+        bad = trouble_at is not None and abs(s % LAP - trouble_at) < 0.1
+        mem.update(STEP, bend_at(s) * STEP, line, 0.05 if line else float("nan"), trouble=bad)
+        s += STEP
+    mem._test_s = s
+
+
+def test_map_needs_two_agreeing_laps_then_knows_the_bends():
+    mem = TrackMemory()
+    drive(mem, 1.5)
+    assert not mem.known()                         # one lap is not enough
+    drive(mem, 1.6)
+    assert mem.known() and abs(mem.length - LAP) < 0.1
+    k = mem.curv_at(np.arange(0, LAP, 0.1))
+    assert k[13] > 3 and abs(k[30]) < 0.5          # the bend is where it was driven
+
+
+def test_false_start_line_mid_lap_is_ignored():
+    mem = TrackMemory()
+    drive(mem, 3.2)
+    lap = mem.lap
+    drive(mem, 1.0, false_line_at=2.5)
+    assert mem.known() and mem.lap == lap + 1
+
+
+def test_lost_when_the_track_does_not_match():
+    mem = TrackMemory()
+    drive(mem, 3.2)
+    assert mem.known()
+    for _ in range(40):                            # a bend where the map has a straight
+        mem.update(STEP, -6.0 * STEP, False, float("nan"))
+    assert not mem.known()
+
+
+def test_grip_up_after_clean_laps_down_where_there_was_trouble():
+    mem = TrackMemory()
+    drive(mem, 3.05)
+    drive(mem, 1.0, trouble_at=1.3)
+    g = mem.grip_at(np.array([1.3 - mem.s, 3.0 - mem.s]))
+    assert g[0] < 1.0 < g[1]

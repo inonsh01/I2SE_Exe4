@@ -106,7 +106,7 @@ class PerceptionConfig:
     start_dark_L: float = 80.0
     start_sq_min_m: float = 0.01
     start_sq_max_m: float = 0.05
-    start_min_squares: int = 3
+    start_min_squares: int = 4
     start_max_y_m: float = 0.35         # farther rows are smeared in the bird's-eye view
     solid_duty: float = 0.85        # painted fraction above which a "dash chain" is a solid line
     solid_check_max_y_m: float = 0.30
@@ -468,7 +468,8 @@ class Perception:
     def _start_line(self, lab8, road):
         """Checkered start line in the bird's-eye view: plain (no color) bright or dark
         squares that are not road, about square, 1-5 cm, at least 3 close together.
-        Returns (mask of the checkered area, number of squares, nearest Y in m)."""
+        Returns (mask of the checkered area, number of squares, nearest Y in m,
+        strict: both tones alternating side by side)."""
         if not hasattr(self, "_start_near"):
             self._start_near = (self.ys <= self.cfg.start_max_y_m)[:, None] & np.ones((1, len(self.xs)), bool)
         c = self.cfg
@@ -493,21 +494,26 @@ class Perception:
                 squares.append((cent[i], np.sqrt(area), i, lab, t_id))
         mask = np.zeros(road.shape, bool)
         if len(squares) < c.start_min_squares:
-            return mask, 0, float("nan")
+            return mask, 0, float("nan"), False
         cs = np.array([q[0] for q in squares])
         size = np.array([q[1] for q in squares])
         tone = np.array([q[4] for q in squares])
         d = np.hypot(*(cs[:, None, :] - cs[None, :, :]).transpose(2, 0, 1))
         sz = np.maximum(size[:, None], size[None, :])
         other = (tone[:, None] != tone[None, :])
-        # A checker alternates: every square touches a square of the other tone side by
-        # side, and a square of its own tone across a corner.
+        # A checker: every square has a square of its own tone right across a corner
+        # (diagonal, ~1.4 sides away). Stripes (curbs) and dashes have their same-tone
+        # neighbours side by side, 2 or more sides away. One tone is enough: on a
+        # white road the white squares are road, only the black ones stand out.
+        corner_same = ((d > 1.1 * sz) & (d < 1.75 * sz) & ~other).any(1)
+        keep = [q for q, k in zip(squares, corner_same) if k]
+        if len(keep) < c.start_min_squares:
+            return mask, 0, float("nan"), False
+        # Stricter: both tones, each next to the other tone side by side. Only such a
+        # line may be added to the drivable map (a false one would turn floor into road).
         side_other = ((d < 1.6 * sz) & other).any(1)
-        corner_same = ((d < 2.2 * sz) & ~other & (d > 0)).any(1)
-        ok = side_other & corner_same
-        keep = [q for q, k in zip(squares, ok) if k]
-        if len(keep) < c.start_min_squares or len({q[4] for q in keep}) < 2:
-            return mask, 0, float("nan")
+        both = sum(1 for q, k in zip(squares, corner_same & side_other) if k) >= c.start_min_squares \
+            and len({q[4] for q, k in zip(squares, corner_same & side_other) if k}) == 2
         for _, _, i, lab, _ in keep:
             mask |= lab == i
         pts = cv2.findNonZero(mask.astype(np.uint8))
@@ -517,7 +523,7 @@ class Perception:
         k = int(np.median([q[1] for q in keep]) / 2) | 1
         filled = cv2.dilate(filled, np.ones((k, k), np.uint8)).astype(bool) & self.valid
         y_near = float(self.ys[np.nonzero(filled.any(1))[0].max()])
-        return filled, len(keep), y_near
+        return filled, len(keep), y_near, both
 
     def _detect(self, model, labf, L, cache, prior):
         """Road mask + dashes + dash line for one road model."""
@@ -826,9 +832,10 @@ class Perception:
         # The checkered start line is road (its squares would look like a hole). Its
         # detection is strict (alternating black/white squares, near the car only),
         # because a false one would turn floor into road.
-        start_mask, n_sq, start_y = self._start_line(lab8, road)
+        start_mask, n_sq, start_y, start_strict = self._start_line(lab8, road)
+        drv_start = start_mask if start_strict else np.zeros_like(start_mask)
         k_close = int(round(0.03 / c.bev_res_m)) | 1
-        drv = cv2.morphologyEx((road | dash_mask | start_mask).astype(np.uint8), cv2.MORPH_CLOSE,
+        drv = cv2.morphologyEx((road | dash_mask | drv_start).astype(np.uint8), cv2.MORPH_CLOSE,
                                np.ones((k_close, k_close), np.uint8))
         k_m = 2 * int(round(c.car_half_width_m / c.bev_res_m)) + 1
         drv = cv2.erode(drv, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_m, k_m))).astype(bool)
