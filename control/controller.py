@@ -44,7 +44,7 @@ class ControllerConfig:
     lookahead_max_m: float = 0.35
     lookahead_curv_gain: float = 0.08   # shorter lookahead as |curvature| grows
     # Speed (Speed %); the speed along the line is planned by control/planner.py.
-    speed_max: float = 60.0
+    speed_max: float = 100.0            # no fixed limit: the speed plan slows down where needed
     speed_preview_m: float = 0.40       # curvature preview for the lookahead
     speed_rate_up: float = 3.0          # max Speed % increase per frame (smooth acceleration)
     conf_full: float = 0.6              # at/above this confidence: full speed allowed
@@ -216,6 +216,9 @@ class Controller:
                                                                     and st.line_conf < self.cfg.slow_conf)
                 self.memory.update(ds, dth, st.start_line, st.start_dist_m,
                                    trouble=trouble, off_track=self.state == self.OFF_TRACK)
+                if self.memory.known() and self.memory.race_off is None:
+                    pc = self.planner.cfg               # the road as learned, minus the car and a margin
+                    self.memory.plan_race_line(self.planner.road_half - pc.car_half_width_m - pc.margin_m)
         return wheel, speed
 
     def _step(self, st: TrackState, racing: bool) -> tuple[float, float]:

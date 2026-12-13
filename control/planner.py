@@ -248,7 +248,7 @@ class Planner:
         return np.array(pts)
 
     # 2. Racing line ----------------------------------------------------------
-    def racing_line(self, guide, normals, left, right):
+    def racing_line(self, guide, normals, left, right, end_off: float = 0.0):
         c = self.cfg
         n = len(guide)
         off = np.zeros(n)
@@ -261,7 +261,8 @@ class Planner:
             mid = 0.5 * (p[:-2] + p[2:])
             step = np.einsum("ij,ij->i", mid - p[1:-1], normals[1:-1])
             off[1:-1] = np.clip(off[1:-1] + c.band_gain * step, -left[1:-1], right[1:-1])
-            off[-1] = 0.0                                      # end of view: back on the guide line
+            off[-1] = np.clip(end_off, -left[-1], right[-1])   # end of view: on the guide line, or
+                                                               # where the lap's racing line is there
         return guide + off[:, None] * normals, off
 
     # 3. Speed ----------------------------------------------------------------
@@ -296,7 +297,14 @@ class Planner:
         guide = _resample(guide_pts, c.step_m)
         normals = _normals(guide)
         left, right, trusted = self.corridor(st, guide, normals)
-        line, _ = self.racing_line(guide, normals, left, right)
+        end_off = 0.0
+        if memory is not None and memory.race_ready():
+            # Lap 3 on: the lap's racing line (outside - apex - outside) says where the line
+            # should be at the end of the view; in between it is straightened on what the
+            # camera sees (so a small error in where we are on the map cannot bend it).
+            s_end = np.hypot(*guide[0]) + float(np.hypot(*np.diff(guide, axis=0).T).sum())
+            end_off = float(memory.race_offset_ahead(np.array([s_end]))[0])
+        line, _ = self.racing_line(guide, normals, left, right, end_off)
         k = curvature_along(line, c.curv_window_m)
         return Plan(guide=guide, line=line, left=left, right=right, curvature=k,
                     speed=self.speed(line, k, speed_now, memory), too_sharp=bool((np.abs(k) > self.k_car).any()),

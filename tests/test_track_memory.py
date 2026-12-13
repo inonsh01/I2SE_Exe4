@@ -56,3 +56,15 @@ def test_grip_up_after_clean_laps_down_where_there_was_trouble():
     drive(mem, 1.0, trouble_at=1.3)
     g = mem.grip_at(np.array([1.3 - mem.s, 3.0 - mem.s]))
     assert g[0] < 1.0 < g[1]
+
+
+def test_racing_line_outside_apex_outside():
+    mem = TrackMemory()
+    drive(mem, 3.2)
+    mem.plan_race_line(0.06)
+    off = lambda s: float(mem.race_off[int(round(s / mem.cfg.bin_m))])
+    assert off(0.7) < -0.04                        # before the right bend: outside (left)
+    assert off(1.3) > 0.04                         # apex: inside (right)
+    assert off(1.9) < -0.04                        # after it: outside again
+    assert np.abs(mem.race_off).max() <= 0.06 + 1e-9
+    assert np.abs(mem.race_curv).max() < 0.9 * np.abs(mem.curv).max()   # straighter than the road
