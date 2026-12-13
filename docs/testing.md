@@ -65,6 +65,7 @@ Track videos ~78% confident; videos without a track 0%.
 | 2026-12-13 | Learning the car from the camera (speed, turning, response time) | 0 | 12/12 | 52 | 76.7% | 0% |
 | 2026-12-13 | Track memory: map after two agreeing laps, bends past the view from the map, grip per stretch | 0 | 12/12 | 57 | 76.7% | 0% |
 | 2026-12-13 | Branch racing-line: no fixed speed limit (100%); from lap 3 the lap's racing line (outside - apex - inside) sets where the line ends in view | 0 | 12/12 | 56 | 76.7% | 0% |
+| 2026-12-13 | Calibration accepts 3 dashes when the line is very clear (contrast >= 2x, shape >= 0.75): random10 starts at 0.2 s instead of ~18 s (4 -> 6 laps); random6 no longer waits and meets its old start-line exit (1) | 1 | 11/12 | 58 | 76.7% | 0% |
 
 Start-line detection on the real videos (strict: alternating black/white squares, within
 35 cm): 7 of ~10,000 frames, some on the real start line, some on red/white curbs.
