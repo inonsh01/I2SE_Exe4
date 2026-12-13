@@ -57,6 +57,7 @@ Track videos ~78% confident; videos without a track 0%.
 | 2026-12-11 | Baseline after cleanup | 6 | 10/12 | 49 | 76.7% | 0% |
 | 2026-12-11 | Planner + ROAD state + nose rule | 4 | 10/12 | 44 | 76.7% | 0% |
 | 2026-12-12 | Start line counts as road; road middle preferred over edge fits | 2 | 10/12 | 47 | 76.7% | 0% |
+| 2026-12-12 | Controller: lookahead goal only ahead of the nearest line point (hairpin / S-bend) | 1 | 11/12 | 47 | 76.7% | 0% |
 
 Start-line detection on the real videos (strict: alternating black/white squares, within
 35 cm): 7 of ~10,000 frames, some on the real start line, some on red/white curbs.

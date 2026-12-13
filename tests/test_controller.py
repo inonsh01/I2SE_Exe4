@@ -103,3 +103,16 @@ def test_not_off_track_while_road_is_right_in_front():
     blind.bev_grid = (-0.35, 0.8, 0.002)
     drive(c, blind, cfg.offtrack_frames + 3)
     assert c.state != Controller.OFF_TRACK
+
+
+def test_goal_is_ahead_even_if_the_line_starts_beside_the_car():
+    """A hairpin: the line comes in from the right, beside the car, and turns hard left."""
+    s = np.arange(0.0, 0.5, 0.01)
+    k = -9.0                                              # bends left
+    side = np.stack([0.28 - s[:25] * 0.98, 0.02 + s[:25] * 0.2], axis=1)
+    c0 = side[-1]
+    turn = np.stack([c0[0] - (1 - np.cos(k * s)) / k * 0 - np.sin(-k * s) / -k * 0.98, c0[1] + 0.2 * s + (1 - np.cos(k * s)) / -k], axis=1)
+    path = np.vstack([side, turn[1:]])
+    c = Controller()
+    wheel, _ = drive(c, state(path), 10)
+    assert wheel < 50                                     # steers left, toward the line ahead, not right

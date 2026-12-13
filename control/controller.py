@@ -144,7 +144,11 @@ class Controller:
         ld = float(np.clip(c.lookahead_max_m / (1 + c.lookahead_curv_gain * kappa),
                            c.lookahead_min_m, c.lookahead_max_m))
         dist = np.hypot(line[:, 0], line[:, 1] + c.camera_forward_m)
-        j = int(np.argmax(dist >= ld)) if (dist >= ld).any() else len(line) - 1
+        # Only the part of the line ahead of the point nearest the car: a line that
+        # starts beside the car must never pull the goal there.
+        i0 = int(np.argmin(dist))
+        ahead = np.nonzero(dist[i0:] >= ld)[0]
+        j = i0 + int(ahead[0]) if len(ahead) else len(line) - 1
         x_goal, y_goal = line[j]
         new_wheel = self._wheel_for_point(float(x_goal), float(y_goal))
         # Trust a weak measurement less: move only part of the way toward its steering.
