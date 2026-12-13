@@ -45,11 +45,15 @@ class SessionConfig:
 
 
 class RaceSession:
-    def __init__(self, make_car, config: SessionConfig | None = None, source: str = "sim"):
-        """make_car(): returns a fresh car (for the simulator: a new race on the same track)."""
+    def __init__(self, make_car, config: SessionConfig | None = None, source: str = "sim",
+                 tracks: dict | None = None, track: str = ""):
+        """make_car(): returns a fresh car (for the simulator: a new race on the same track).
+        tracks (simulator only): {id: (label, make_car)} the page can choose from."""
         self.cfg = config or SessionConfig()
         self.make_car = make_car
         self.source = source
+        self.tracks = tracks or {}
+        self.track = track
         self._lock = threading.Lock()
         self._frame_ready = threading.Condition()
         self.jpeg: bytes | None = None
@@ -139,6 +143,14 @@ class RaceSession:
             self.manual = (min(max(float(wheel), 0.0), 100.0), min(max(float(speed), 0.0), 100.0))
             self._manual_t = time.monotonic()
 
+    def set_track(self, track: str) -> bool:
+        """Simulator: a new race on another track (the car learned so far is kept)."""
+        if track not in self.tracks:
+            return False
+        self.make_car, self.track = self.tracks[track][1], track
+        self.new_race()
+        return True
+
     def new_race(self):
         with self._lock:
             self._end_run("new race")
@@ -154,7 +166,7 @@ class RaceSession:
             info = getattr(self.car, "info", {}) or {}
             mem = self.ctrl.memory
             return {
-                "source": self.source, "mode": self.mode, "running": self.running, "estop": self.estop,
+                "source": self.source, "track": self.track, "mode": self.mode, "running": self.running, "estop": self.estop,
                 "end_reason": self.end_reason,
                 "state": self.ctrl.state if self.mode == AUTO else ("MANUAL" if self.running else "STOPPED"),
                 "wheel": round(self.wheel, 1), "speed": round(self.speed, 1),

@@ -103,7 +103,7 @@ Race from your phone (web app, nothing to install on the phone):
 
 ```bash
 python -m webapp.server                                      # simulator race, prints the address to open
-python -m webapp.server --track snake --style dark_mat
+python -m webapp.server --track snake                        # start on another track (or pick it on the page)
 ```
 
 Open the printed address on a phone on the same WiFi (or `http://localhost:8000` on this

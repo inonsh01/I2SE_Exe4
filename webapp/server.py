@@ -1,8 +1,8 @@
 """Smartphone web app (FR-W1, FR-W2): watch and run a race from the phone's browser.
 
-  python -m webapp.server                                  # simulator, oval track
-  python -m webapp.server --track snake --style dark_mat
-  python -m webapp.server --style random --seed 6 --car-profile recordings/car.json
+  python -m webapp.server                                  # simulator; the track is chosen on the page
+  python -m webapp.server --track snake                    # start on another track
+  python -m webapp.server --track random --style dark_mat --seed 42 --car-profile recordings/car.json
 
 Then open the printed address on a phone on the same network (or on this computer).
 Python standard library only: nothing to install beyond requirements.txt.
@@ -11,7 +11,8 @@ Endpoints
   GET  /            the page (webapp/static/index.html)
   GET  /video       live overlay video (MJPEG: a stream of JPEG pictures)
   GET  /status      JSON: state, Wheel %, Speed %, laps, lap times, race clock
-  POST /start /stop /estop /new-race /mode {"mode": "auto"|"manual"}
+  GET  /tracks      simulator tracks to choose from
+  POST /start /stop /estop /new-race /mode {"mode": "auto"|"manual"} /track {"track": id}
        /drive {"wheel": 0-100, "speed": 0-100}   (manual mode only)
 Every request carries the phone's id (?client=...); /estop works for every phone.
 """
@@ -34,6 +35,19 @@ from sim.track import make_track  # noqa: E402
 from webapp.session import RaceSession, SessionConfig  # noqa: E402
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+# Simulator tracks the page can choose from: id -> (label, preset, style, seed).
+TRACKS = {"oval": ("Oval · white board", "oval_s", "white_board", 0),
+          "snake": ("Snake · dark mat", "snake", "dark_mat", 0)}
+TRACKS.update({f"random{i}": (f"Random {i}", "random", "random", i) for i in range(1, 11)})
+
+
+def sim_car_maker(preset: str, style: str, seed: int):
+    """A function that builds a fresh simulator race on this track."""
+    def make_car():
+        sim = Simulator(make_track(preset, style, seed=seed), CameraParams(), seed=seed)
+        return SimCar(sim, realtime=True)
+    return make_car
 
 
 def make_handler(session: RaceSession):
@@ -66,6 +80,8 @@ def make_handler(session: RaceSession):
                 client = self._client()
                 session.seen(client)
                 self._json(session.status(client))
+            elif path == "/tracks":
+                self._json([{"id": k, "label": v[0]} for k, v in session.tracks.items()])
             elif path == "/video":
                 self._video()
             else:
@@ -85,6 +101,7 @@ def make_handler(session: RaceSession):
                 "/start": session.start,
                 "/stop": session.stop,
                 "/new-race": session.new_race,
+                "/track": lambda: session.set_track(str(body.get("track", ""))),
                 "/mode": lambda: session.set_mode(str(body.get("mode", ""))),
                 "/drive": lambda: session.drive(body.get("wheel", 50), body.get("speed", 0)),
             }
@@ -129,8 +146,9 @@ def local_ip() -> str:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--track", default="oval_s")
-    ap.add_argument("--style", default="white_board")
+    ap.add_argument("--track", default="oval", help="start on this track: " + ", ".join(TRACKS)
+                    + "; or a preset (oval_s, snake, random) with --style / --seed")
+    ap.add_argument("--style", default=None)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--race-seconds", type=float, default=60.0, help="a race stops after this long (0 = no limit)")
@@ -138,18 +156,21 @@ def main():
     ap.add_argument("--car-profile", default=None, help="learned car (JSON), kept race to race")
     args = ap.parse_args()
 
-    def make_car():
-        sim = Simulator(make_track(args.track, args.style, seed=args.seed), CameraParams(), seed=args.seed)
-        car = SimCar(sim, realtime=True)
-        return car
+    tracks = {k: (label, sim_car_maker(p, st, sd)) for k, (label, p, st, sd) in TRACKS.items()}
+    if args.track in TRACKS and args.style is None:
+        track_id = args.track
+    else:                                            # a track from the command line, added to the list
+        style = args.style or "white_board"
+        track_id = f"{args.track}-{style}-{args.seed}"
+        tracks[track_id] = (f"{args.track} · {style} · {args.seed}", sim_car_maker(args.track, style, args.seed))
 
     cfg = SessionConfig(race_seconds=args.race_seconds, record_dir=None if args.no_record else "recordings",
                         car_profile=args.car_profile)
-    session = RaceSession(make_car, cfg, source="sim")
+    session = RaceSession(tracks[track_id][1], cfg, source="sim", tracks=tracks, track=track_id)
     session.start_thread()
     server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(session))
     server.daemon_threads = True
-    print(f"Race web app ({args.track}, {args.style}) - open on the phone:  http://{local_ip()}:{args.port}")
+    print(f"Race web app ({tracks[track_id][0]}) - open on the phone:  http://{local_ip()}:{args.port}")
     print(f"On this computer: http://localhost:{args.port}    Ctrl+C to quit")
     try:
         server.serve_forever()

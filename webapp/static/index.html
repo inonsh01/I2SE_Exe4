@@ -18,6 +18,7 @@
     --safe-b: env(safe-area-inset-bottom, 0px);
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 var(--font);
     -webkit-tap-highlight-color: transparent; }
   body { padding: 12px 12px calc(104px + var(--safe-b)); max-width: 1200px; margin: 0 auto; }
@@ -29,7 +30,9 @@
 
   /* Header */
   header { display: flex; align-items: center; gap: 10px; padding: 4px 2px 12px; }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: .02em; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: .02em;
+    white-space: nowrap; }
+  @media (max-width: 380px) { .brand .name { display: none; } }
   .brand .mark { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
     background: linear-gradient(135deg, #facc15, #f59e0b); color: #1a1200; }
   .brand .mark svg { width: 18px; height: 18px; }
@@ -40,6 +43,13 @@
   .chip.live .dot { background: var(--go); box-shadow: 0 0 0 3px rgb(34 197 94 / .2); }
   .chip.off { color: #fecaca; border-color: rgb(239 68 68 / .5); }
   .chip.off .dot { background: var(--danger); }
+  .picker { position: relative; display: inline-flex; align-items: center; }
+  .picker select { appearance: none; -webkit-appearance: none; font: inherit; font-size: 13px; font-weight: 600;
+    color: var(--fg); background: var(--card-2); border: 1px solid var(--border); border-radius: 999px;
+    min-height: 36px; padding: 0 30px 0 12px; max-width: 46vw; text-overflow: ellipsis; cursor: pointer; }
+  .picker select:disabled { color: var(--muted); cursor: not-allowed; }
+  .picker select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .picker svg { position: absolute; right: 10px; width: 14px; height: 14px; pointer-events: none; color: var(--muted); }
 
   /* Layout: one column on a phone, video + panel side by side on wide screens */
   main { display: grid; gap: var(--gap); }
@@ -135,6 +145,7 @@
 </head>
 <body>
 <svg style="display:none" aria-hidden="true">
+  <symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="i-flag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22V4"/><path d="M4 4h13l-2 4 2 4H4"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z"/></symbol>
   <symbol id="i-square" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></symbol>
@@ -145,9 +156,14 @@
 </svg>
 
 <header>
-  <div class="brand"><span class="mark"><svg><use href="#i-flag"/></svg></span>RC Race</div>
+  <div class="brand"><span class="mark"><svg><use href="#i-flag"/></svg></span><span class="name">RC Race</span></div>
   <div class="spacer"></div>
   <span class="chip" id="source">SIM</span>
+  <label class="picker" id="trackPicker" hidden>
+    <span class="sr">Track</span>
+    <select id="track" title="Track (stop the race to change it)"></select>
+    <svg aria-hidden="true"><use href="#i-chev"/></svg>
+  </label>
   <span class="chip" id="conn" role="status"><span class="dot"></span><span>Connecting</span></span>
 </header>
 
@@ -247,6 +263,9 @@
   function render(s) {
     st = s; lastOk = Date.now();
     $("source").textContent = s.source.toUpperCase();
+    const sel = $("track");
+    if (s.track && sel.value !== s.track && document.activeElement !== sel) sel.value = s.track;
+    sel.disabled = s.running || !s.control;
     const label = s.state.replace("_", " ");
     $("state").className = "pill state s-" + s.state;
     $("state").lastElementChild.textContent = label;
@@ -304,6 +323,15 @@
 
   $("startStop").onclick = () => post(st && st.running ? "/stop" : "/start");
   $("newRace").onclick = () => post("/new-race");
+  $("track").onchange = (e) => post("/track", { track: e.target.value });
+  // Simulator tracks to choose from (none for the real car: the page hides the picker).
+  fetch("/tracks").then((r) => r.json()).then((list) => {
+    if (!list.length) return;
+    $("track").innerHTML = list.map((t) => `<option value="${t.id}">${t.label}</option>`).join("");
+    if (st && st.track) $("track").value = st.track;
+    $("trackPicker").hidden = false;
+    $("source").hidden = true;                       // the picker already says it is the simulator
+  }).catch(() => {});
   $("mAuto").onclick = () => post("/mode", { mode: "auto" });
   $("mManual").onclick = () => post("/mode", { mode: "manual" });
   $("estop").onclick = () => { holding = false; post("/estop"); };
