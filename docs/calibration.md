@@ -52,6 +52,17 @@ Perception's dash size limits are wide (0.8-10 cm) so they do not depend on
 these numbers; the simulator's `dark_mat` dash length (2.2 cm) could be raised
 to ~4 cm once measured with a ruler.
 
+## Learned by the car itself (control/car_model.py)
+
+While driving, the controller measures from the camera how the floor moves between
+frames (ego-motion in the bird's-eye view) and pairs it with the commands it sent:
+speed per Speed %, curvature per Wheel % (-> max steering angle), steering trim,
+and the command -> motion response time. In the simulator it converges within
+10-20 s to the true car (speed within ~2%, max steering within 1-3 degrees,
+slightly under = the safe side). `--car-profile file.json` keeps it between races.
+On the real car this replaces most of the hand measurements below; the camera
+geometry (height, tilt, field of view) still has to be measured.
+
 ## Still to measure on the real track and car
 
 1. Camera height above the floor.

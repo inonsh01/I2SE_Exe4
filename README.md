@@ -104,6 +104,7 @@ Autonomous race in the simulator (perception + controller, no human in the loop)
 ```bash
 python tools/race_sim.py                                     # 60 s race with a window
 python tools/race_sim.py --oracle                            # controller alone, with perfect perception
+python tools/race_sim.py --car-profile recordings/car.json   # learn the car, keep it for the next race
 ```
 
 Tests and benchmark ([testing strategy](docs/testing.md)):

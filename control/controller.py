@@ -22,10 +22,11 @@ to the camera on the floor.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
+from .car_model import CarLearner, CarProfile
 from .perception import TrackState
 from .planner import Planner, PlannerConfig
 
@@ -65,20 +66,43 @@ class ControllerConfig:
     offtrack_speed: float = 18.0
     offtrack_wheel_delta: float = 40.0  # how hard to turn back toward the road
     road_speed: float = 25.0            # ROAD state: no dashed line, driving on the middle of the seen road
+    # Learn the car while driving (control/car_model.py): its real speed per Speed %,
+    # how sharp it turns, its response time. The planner and steering use what is learned.
+    learn_car: bool = True
 
 
 class Controller:
     WAITING, NORMAL, ROAD, LOST, OFF_TRACK, STOPPED = "WAITING", "NORMAL", "ROAD", "LOST", "OFF_TRACK", "STOPPED"
 
-    def __init__(self, config: ControllerConfig | None = None, planner: PlannerConfig | None = None):
-        self.cfg = c = config or ControllerConfig()
-        pc = planner or PlannerConfig()
+    def __init__(self, config: ControllerConfig | None = None, planner: PlannerConfig | None = None,
+                 car: CarProfile | None = None):
+        # Copies: learning the car changes some numbers, never the caller's configs.
+        self.cfg = c = replace(config) if config else ControllerConfig()
+        pc = replace(planner) if planner else PlannerConfig()
         # The car is described once, here; the planner uses the same numbers.
         pc.wheelbase_m, pc.max_steer_deg = c.wheelbase_m, c.max_steer_deg
         pc.camera_forward_m, pc.speed_max = c.camera_forward_m, c.speed_max
         self.planner = Planner(pc)
         self.plan = None
+        # Starting numbers: a saved profile (learned in earlier races), else the config.
+        if car is None:
+            car = CarProfile(mps_per_pct=1.0 / pc.speed_pct_per_mps,
+                             curv_per_pct=float(np.tan(np.radians(c.max_steer_deg)) / c.wheelbase_m / 50),
+                             steer_trim=c.steer_trim, latency_s=pc.lag_s)
+        self.learner = CarLearner(car, wheelbase_m=c.wheelbase_m) if c.learn_car else None
+        self._car_version = 0
+        self.apply_car(car)
         self.reset()
+
+    def apply_car(self, car: CarProfile):
+        """Use (learned) car numbers for steering and planning, within sane limits."""
+        c, pc = self.cfg, self.planner.cfg
+        c.max_steer_deg = float(np.clip(car.max_steer_deg(c.wheelbase_m), 10.0, 45.0))
+        c.steer_trim = float(np.clip(car.steer_trim, -15.0, 15.0))
+        pc.max_steer_deg = c.max_steer_deg
+        pc.speed_pct_per_mps = float(np.clip(car.speed_pct_per_mps, 20.0, 500.0))
+        pc.lag_s = float(np.clip(car.latency_s, 0.1, 0.8))
+        self.planner.k_car = np.tan(np.radians(pc.turn_safety * pc.max_steer_deg)) / pc.wheelbase_m
 
     def reset(self):
         self.state = self.STOPPED
@@ -171,6 +195,16 @@ class Controller:
                       "edges_trusted": plan.edges_trusted, "too_sharp": plan.too_sharp}
 
     def step(self, st: TrackState, racing: bool = True, dt: float = 1 / 25) -> tuple[float, float]:
+        wheel, speed = self._step(st, racing)
+        # Learn the car from how the floor moved, paired with the commands sent.
+        if self.learner is not None and racing and st.bev_grid is not None and "bev" in st.debug:
+            self.learner.update(st.debug["bev"], st.bev_valid, st.bev_grid, wheel, speed)
+            if self.learner.version != self._car_version:
+                self._car_version = self.learner.version
+                self.apply_car(self.learner.profile)
+        return wheel, speed
+
+    def _step(self, st: TrackState, racing: bool) -> tuple[float, float]:
         c = self.cfg
         if not racing:
             self.state = self.STOPPED

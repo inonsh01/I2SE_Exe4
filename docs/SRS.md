@@ -138,7 +138,7 @@ command-sink interfaces, so perception and control never know which one is in us
 | FR-C4 | All tuning parameters in one config file. | P0 |
 | FR-C5 | Racing line: cut toward the inside of corners, staying inside the edges with a margin. | P1 |
 | FR-C6 | Lap memory: learn segments on lap 1; on later laps brake earlier and accelerate harder; re-align at every corner; fall back to reactive driving on mismatch. | P1 |
-| FR-C7 | Learn the car (speed per Speed %, turning radius, latency) from the camera while driving; keep it between races. | P1 |
+| FR-C7 | Learn the car (speed per Speed %, turning radius, steering trim, response time) from the camera while driving (ego-motion in the bird's-eye view); keep it between races (`--car-profile`). | P1 |
 
 ### 3.3 Simulator
 | ID | Requirement | P |

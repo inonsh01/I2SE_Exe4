@@ -6,6 +6,7 @@ ground truth is used ONLY to score the run (laps, lap times, off-track).
   python tools/race_sim.py                                   # 60 s race with a window
   python tools/race_sim.py --track snake --style dark_mat
   python tools/race_sim.py --headless --record recordings/sim_race_1
+  python tools/race_sim.py --car-profile recordings/car.json  # learn the car, keep it for the next race
 
 Benchmark over a fixed set of tracks and real videos: tools/benchmark.py
 
@@ -26,6 +27,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from control.car_model import CarProfile  # noqa: E402
 from control.controller import Controller, ControllerConfig  # noqa: E402
 from control.overlay import draw_overlay  # noqa: E402
 from control.perception import Perception, TrackState  # noqa: E402
@@ -66,12 +68,14 @@ def draw_frame(frame, state, ctrl, perc):
     return draw_overlay(frame, ctrl.used_state or state, perc.cam, ctrl.wheel, ctrl.speed, ctrl.state)
 
 
-def race(track_name, style, seed, seconds, headless, record=None, verbose=True, oracle=False, vehicle=None):
+def race(track_name, style, seed, seconds, headless, record=None, verbose=True, oracle=False, vehicle=None,
+         car_profile=None):
     track = make_track(track_name, style, seed=seed)
     sim = Simulator(track, CameraParams(), vehicle=vehicle, seed=seed)
     car = SimCar(sim, realtime=not headless)
     cfg = ControllerConfig()
-    perc, ctrl = Perception(), Controller(cfg)
+    # The car learned in earlier races (race to race), refined in this one and saved again.
+    perc, ctrl = Perception(), Controller(cfg, car=CarProfile.load(car_profile) if car_profile else None)
     fps = 1.0 / sim.dt
 
     writers, csv_file, csv_w = {}, None, None
@@ -115,6 +119,8 @@ def race(track_name, style, seed, seconds, headless, record=None, verbose=True, 
         if not headless:
             cv2.destroyAllWindows()
 
+    if car_profile and ctrl.learner is not None:
+        ctrl.learner.profile.save(car_profile)
     n = sum(states.values())
     result = {
         "track": track_name, "style": style, "seed": seed,
@@ -136,10 +142,12 @@ def main():
     ap.add_argument("--seconds", type=float, default=60.0)
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--record", default=None)
+    ap.add_argument("--car-profile", default=None, help="learned car (JSON): loaded at the start, saved at the end")
     ap.add_argument("--oracle", action="store_true", help="perfect perception from ground truth (tests the controller alone)")
     args = ap.parse_args()
 
-    race(args.track, args.style, args.seed, args.seconds, args.headless, args.record, oracle=args.oracle)
+    race(args.track, args.style, args.seed, args.seconds, args.headless, args.record, oracle=args.oracle,
+         car_profile=args.car_profile)
 
 
 if __name__ == "__main__":
