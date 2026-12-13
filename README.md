@@ -99,6 +99,18 @@ python tools/sim_drive.py --track snake --style dark_mat     # another track
 python tools/sim_drive.py --mode gt-pilot --style random     # demo autopilot on a random track
 ```
 
+Race from your phone (web app, nothing to install on the phone):
+
+```bash
+python -m webapp.server                                      # simulator race, prints the address to open
+python -m webapp.server --track snake --style dark_mat
+```
+
+Open the printed address on a phone on the same WiFi (or `http://localhost:8000` on this
+computer): live video with the guide line, Start / Stop, an always-visible emergency
+stop, Wheel % / Speed %, laps and lap times, and a manual mode for calibration. A race
+stops by itself after 60 s and is recorded under `recordings/`.
+
 Autonomous race in the simulator (perception + controller, no human in the loop):
 
 ```bash

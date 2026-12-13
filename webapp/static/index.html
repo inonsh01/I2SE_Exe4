@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b10">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>RC Race</title>
+<style>
+  /* Design tokens. System fonts only: on the car's WiFi there is no internet. */
+  :root {
+    --bg: #0b0b10; --card: #15151b; --card-2: #1c1c24; --border: #2a2a34;
+    --fg: #f8fafc; --muted: #9aa4b5; --accent: #60a5fa;
+    --go: #22c55e; --go-ink: #04210f; --warn: #f59e0b; --danger: #ef4444; --estop: #dc2626;
+    --radius: 16px; --gap: 12px;
+    --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --safe-b: env(safe-area-inset-bottom, 0px);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 var(--font);
+    -webkit-tap-highlight-color: transparent; }
+  body { padding: 12px 12px calc(104px + var(--safe-b)); max-width: 1200px; margin: 0 auto; }
+  button { font: inherit; color: inherit; cursor: pointer; border: 0; touch-action: manipulation; }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  svg { width: 22px; height: 22px; flex: none; }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+  /* Header */
+  header { display: flex; align-items: center; gap: 10px; padding: 4px 2px 12px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: .02em; }
+  .brand .mark { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+    background: linear-gradient(135deg, #facc15, #f59e0b); color: #1a1200; }
+  .brand .mark svg { width: 18px; height: 18px; }
+  .spacer { flex: 1; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+    background: var(--card-2); border: 1px solid var(--border); color: var(--muted); font-size: 13px; font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .chip.live .dot { background: var(--go); box-shadow: 0 0 0 3px rgb(34 197 94 / .2); }
+  .chip.off { color: #fecaca; border-color: rgb(239 68 68 / .5); }
+  .chip.off .dot { background: var(--danger); }
+
+  /* Layout: one column on a phone, video + panel side by side on wide screens */
+  main { display: grid; gap: var(--gap); }
+  @media (min-width: 900px) { main { grid-template-columns: 1.6fr 1fr; align-items: start; } }
+  .panel { display: grid; gap: var(--gap); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
+
+  /* Video */
+  .video { position: relative; aspect-ratio: 16 / 9; border-radius: var(--radius); overflow: hidden;
+    background: #000; border: 1px solid var(--border); }
+  .video img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .video .wait { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 14px; }
+  .hud { position: absolute; top: 10px; display: flex; gap: 8px; }
+  .hud.l { left: 10px; } .hud.r { right: 10px; }
+  .pill { padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 700; letter-spacing: .04em;
+    background: rgb(11 11 16 / .78); border: 1px solid rgb(255 255 255 / .14); backdrop-filter: blur(6px); }
+  .pill.state { display: inline-flex; align-items: center; gap: 6px; }
+  .pill.state .dot { width: 8px; height: 8px; }
+  .s-NORMAL .dot { background: var(--go); }    .s-ROAD .dot, .s-LOST .dot { background: var(--warn); }
+  .s-OFF_TRACK .dot { background: var(--danger); } .s-WAITING .dot, .s-MANUAL .dot { background: var(--accent); }
+  .s-STOPPED .dot { background: var(--muted); }
+  .clockbar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgb(255 255 255 / .12); }
+  .clockbar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #facc15, #f59e0b);
+    transition: width .25s linear; }
+
+  /* Race numbers */
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .stat { background: var(--card-2); border-radius: 12px; padding: 10px 12px; min-width: 0; }
+  .stat .k { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+  .stat .v { font-size: 26px; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+  .stat .v small { font-size: 14px; color: var(--muted); font-weight: 600; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 10px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+
+  /* Wheel / Speed meters */
+  .meters { display: grid; gap: 12px; }
+  .meter .row { display: flex; justify-content: space-between; font-size: 14px; color: var(--muted); font-weight: 600; }
+  .meter .row b { color: var(--fg); }
+  .track { position: relative; height: 10px; border-radius: 999px; background: var(--card-2); margin-top: 6px; overflow: hidden; }
+  .track i { position: absolute; top: 0; bottom: 0; border-radius: 999px; background: var(--accent); }
+  .track.speed i { left: 0; background: linear-gradient(90deg, #22c55e, #facc15 70%, #ef4444); }
+  .track.wheel::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 2px; background: var(--muted); }
+
+  /* Mode switch */
+  .seg { display: grid; grid-template-columns: 1fr 1fr; background: var(--card-2); border-radius: 12px; padding: 4px; gap: 4px; }
+  .seg button { min-height: 44px; border-radius: 9px; background: transparent; color: var(--muted); font-weight: 600;
+    display: flex; align-items: center; justify-content: center; gap: 8px; transition: background .15s, color .15s; }
+  .seg button[aria-pressed="true"] { background: var(--card); color: var(--fg); box-shadow: 0 1px 0 rgb(255 255 255 / .06) inset; }
+
+  /* Buttons */
+  .actions { display: grid; grid-template-columns: 1fr auto; gap: 10px; }
+  .btn { min-height: 56px; border-radius: 14px; font-weight: 700; font-size: 18px; display: flex; align-items: center;
+    justify-content: center; gap: 10px; padding: 0 18px; transition: transform .08s, filter .15s; }
+  .btn:active:not(:disabled) { transform: scale(.98); }
+  .btn.go { background: var(--go); color: var(--go-ink); }
+  .btn.halt { background: var(--fg); color: #0b0b10; }
+  .btn.ghost { background: var(--card-2); border: 1px solid var(--border); font-size: 16px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 8px 2px 0; }
+
+  /* Manual driving */
+  .manual { display: none; gap: 14px; }
+  .manual.on { display: grid; }
+  .manual label { display: flex; justify-content: space-between; font-size: 14px; color: var(--muted); font-weight: 600; }
+  input[type=range] { width: 100%; height: 44px; accent-color: var(--accent); margin: 0; }
+  .hold { min-height: 64px; border-radius: 14px; background: var(--card-2); border: 2px solid var(--accent);
+    color: var(--fg); font-weight: 700; font-size: 17px; user-select: none; -webkit-user-select: none; touch-action: none; }
+  .hold.active { background: var(--accent); color: #06121f; }
+
+  /* Laps list */
+  .laps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 180px; overflow: auto; }
+  .laps li { display: flex; justify-content: space-between; padding: 8px 10px; background: var(--card-2); border-radius: 10px; font-size: 15px; }
+  .laps li.best { outline: 1px solid rgb(250 204 21 / .6); }
+  .empty { color: var(--muted); font-size: 14px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; }
+
+  /* Emergency stop: always on screen */
+  .estop-bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 10px 12px calc(10px + var(--safe-b));
+    background: linear-gradient(to top, var(--bg) 70%, transparent); z-index: 10; }
+  .estop { width: 100%; max-width: 1176px; margin: 0 auto; min-height: 72px; border-radius: 18px; background: var(--estop);
+    color: #fff; font-size: 20px; font-weight: 800; letter-spacing: .08em; display: flex; align-items: center;
+    justify-content: center; gap: 12px; box-shadow: 0 8px 24px rgb(220 38 38 / .35); }
+  .estop svg { width: 28px; height: 28px; }
+  .estop:active { filter: brightness(.9); transform: scale(.99); }
+
+  .banner { display: none; padding: 10px 14px; border-radius: 12px; font-size: 14px; font-weight: 600; }
+  .banner.show { display: block; }
+  .banner.err { background: rgb(239 68 68 / .14); color: #fecaca; border: 1px solid rgb(239 68 68 / .4); }
+  .banner.info { background: rgb(96 165 250 / .12); color: #dbeafe; border: 1px solid rgb(96 165 250 / .35); }
+  .banner.stop { background: rgb(220 38 38 / .2); color: #fff; border: 1px solid var(--estop); }
+
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+</style>
+</head>
+<body>
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-flag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22V4"/><path d="M4 4h13l-2 4 2 4H4"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z"/></symbol>
+  <symbol id="i-square" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></symbol>
+  <symbol id="i-octagon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M8.2 2h7.6L22 8.2v7.6L15.8 22H8.2L2 15.8V8.2z"/><path d="M8 12h8" stroke-linecap="round"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M12 3v6.5M3.5 14.5l6.2-1.5M20.5 14.5l-6.2-1.5"/></symbol>
+</svg>
+
+<header>
+  <div class="brand"><span class="mark"><svg><use href="#i-flag"/></svg></span>RC Race</div>
+  <div class="spacer"></div>
+  <span class="chip" id="source">SIM</span>
+  <span class="chip" id="conn" role="status"><span class="dot"></span><span>Connecting</span></span>
+</header>
+
+<main>
+  <section>
+    <div class="video">
+      <img id="video" alt="Live camera with the guide line and the Wheel and Speed commands">
+      <div class="wait" id="videoWait">Waiting for video…</div>
+      <div class="hud l"><span class="pill state s-STOPPED" id="state" aria-live="polite"><span class="dot"></span><span>STOPPED</span></span></div>
+      <div class="hud r"><span class="pill num" id="clock">0.0 / 60 s</span></div>
+      <div class="clockbar" aria-hidden="true"><i id="clockFill"></i></div>
+    </div>
+    <div class="banner err" id="err" role="alert" style="margin-top:12px"></div>
+  </section>
+
+  <div class="panel">
+    <div class="card">
+      <div class="stats">
+        <div class="stat"><div class="k">Laps</div><div class="v num" id="laps">0</div></div>
+        <div class="stat"><div class="k">This lap</div><div class="v num" id="cur">–</div></div>
+        <div class="stat"><div class="k">Best</div><div class="v num" id="best">–</div></div>
+      </div>
+      <div class="sub"><span id="map">Track map: learning</span><span id="truth"></span></div>
+    </div>
+
+    <div class="card meters">
+      <div class="meter">
+        <div class="row"><span>Wheel</span><b class="num" id="wheelV">50%</b></div>
+        <div class="track wheel" aria-hidden="true"><i id="wheelBar"></i></div>
+      </div>
+      <div class="meter">
+        <div class="row"><span>Speed</span><b class="num" id="speedV">0%</b></div>
+        <div class="track speed" aria-hidden="true"><i id="speedBar"></i></div>
+      </div>
+    </div>
+
+    <div class="card" style="display:grid; gap:12px">
+      <div class="seg" role="group" aria-label="Driving mode">
+        <button id="mAuto" aria-pressed="true"><svg><use href="#i-cpu"/></svg>Autonomous</button>
+        <button id="mManual" aria-pressed="false"><svg><use href="#i-hand"/></svg>Manual</button>
+      </div>
+      <div class="actions">
+        <button class="btn go" id="startStop"><svg><use href="#i-play"/></svg><span>Start race</span></button>
+        <button class="btn ghost" id="newRace" aria-label="New race"><svg><use href="#i-reset"/></svg><span>New</span></button>
+      </div>
+      <div class="banner stop" id="stopped"></div>
+      <p class="hint" id="hint">Autonomous: the computer drives. You only start and stop.</p>
+
+      <div class="manual" id="manual">
+        <div>
+          <label for="steer"><span>Steering</span><b class="num" id="steerV">50%</b></label>
+          <input type="range" id="steer" min="0" max="100" value="50" aria-describedby="steerHelp">
+          <div class="hint" id="steerHelp">Springs back to straight when you let go.</div>
+        </div>
+        <div>
+          <label for="power"><span>Drive speed</span><b class="num" id="powerV">25%</b></label>
+          <input type="range" id="power" min="0" max="100" value="25">
+        </div>
+        <button class="hold" id="hold">Hold to drive</button>
+        <div class="hint">Keyboard: A / D steer, W drive.</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Lap times</h2>
+      <ol class="laps" id="lapList"></ol>
+      <div class="empty" id="lapEmpty">No laps yet. Laps count at the start line.</div>
+      <div class="hint" id="rec"></div>
+    </div>
+  </div>
+</main>
+
+<div class="estop-bar">
+  <button class="estop" id="estop"><svg><use href="#i-octagon"/></svg>EMERGENCY STOP</button>
+</div>
+
+<script>
+(() => {
+  // A random id for this phone (one phone drives at a time; crypto.randomUUID needs https).
+  let client = localStorage.getItem("rc-client");
+  if (!client) { client = Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem("rc-client", client); }
+  const q = "?client=" + encodeURIComponent(client);
+  const $ = (id) => document.getElementById(id);
+  let st = null, lastOk = 0, holding = false, keys = {};
+
+  async function post(path, body) {
+    try {
+      const r = await fetch(path + q, { method: "POST", headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify(body || {}) });
+      const j = await r.json();
+      if (r.status === 409) showErr(j.error); else { showErr(""); render(j); }
+    } catch (e) { showErr("No connection to the computer."); }
+  }
+  function showErr(msg) { const b = $("err"); b.textContent = msg; b.classList.toggle("show", !!msg); }
+
+  const fmt = (s) => s == null ? "–" : s.toFixed(1);
+  function render(s) {
+    st = s; lastOk = Date.now();
+    $("source").textContent = s.source.toUpperCase();
+    const label = s.state.replace("_", " ");
+    $("state").className = "pill state s-" + s.state;
+    $("state").lastElementChild.textContent = label;
+    const lim = s.race_seconds || 0;
+    $("clock").textContent = lim ? `${s.elapsed.toFixed(1)} / ${lim.toFixed(0)} s` : `${s.elapsed.toFixed(1)} s`;
+    $("clockFill").style.width = lim ? Math.min(100, 100 * s.elapsed / lim) + "%" : "0";
+    $("laps").textContent = s.laps;
+    $("cur").innerHTML = s.current_lap == null ? "–" : fmt(s.current_lap) + "<small>s</small>";
+    $("best").innerHTML = s.best_lap == null ? "–" : fmt(s.best_lap) + "<small>s</small>";
+    $("map").textContent = "Track map: " + (s.map_ready ? "ready" : "learning");
+    $("truth").textContent = s.sim_laps == null ? "" : `Simulator check: ${s.sim_laps} laps, ${s.sim_off_track} off-track`;
+    $("wheelV").textContent = Math.round(s.wheel) + "%";
+    $("speedV").textContent = Math.round(s.speed) + "%";
+    const w = s.wheel - 50, wb = $("wheelBar");
+    wb.style.left = (w < 0 ? 50 + w : 50) + "%"; wb.style.width = Math.abs(w) + "%";
+    $("speedBar").style.width = s.speed + "%";
+
+    const manual = s.mode === "manual";
+    $("mAuto").setAttribute("aria-pressed", !manual); $("mManual").setAttribute("aria-pressed", manual);
+    $("manual").classList.toggle("on", manual);
+    $("hint").textContent = manual ? "Manual: for calibration and testing. Races are autonomous."
+                                   : "Autonomous: the computer drives. You only start and stop.";
+    const ss = $("startStop");
+    ss.className = "btn " + (s.running ? "halt" : "go");
+    ss.querySelector("use").setAttribute("href", s.running ? "#i-square" : "#i-play");
+    ss.lastElementChild.textContent = s.running ? "Stop" : (manual ? "Start driving" : "Start race");
+    for (const id of ["startStop", "newRace", "mAuto", "mManual", "hold", "steer", "power"]) $(id).disabled = !s.control;
+    if (!s.control) showErr("Another phone is driving. You can watch, and the emergency stop still works.");
+
+    const stopped = $("stopped");
+    const msg = s.estop ? "Emergency stop. Press Start to drive again." :
+                (!s.running && s.end_reason && s.end_reason !== "new race" ? "Stopped: " + s.end_reason + "." : "");
+    stopped.textContent = msg; stopped.classList.toggle("show", !!msg);
+
+    const list = $("lapList");
+    list.innerHTML = s.lap_times.map((t, i) => `<li class="${t === s.best_lap ? "best" : ""}"><span>Lap ${i + 1}</span><b class="num">${t.toFixed(2)} s</b></li>`).join("");
+    $("lapEmpty").style.display = s.lap_times.length ? "none" : "block";
+    $("rec").textContent = s.recording ? "Recording to " + s.recording : "";
+  }
+
+  async function poll() {
+    try { const r = await fetch("/status" + q, { cache: "no-store" }); render(await r.json()); } catch (e) {}
+    const live = Date.now() - lastOk < 1500, c = $("conn");
+    c.className = "chip " + (live ? "live" : "off");
+    c.lastElementChild.textContent = live ? "Live" : "Offline";
+    setTimeout(poll, 250);
+  }
+
+  // Video: the server streams JPEG pictures; reconnect if it drops.
+  const img = $("video");
+  function connectVideo() { img.src = "/video" + q + "&t=" + Date.now(); }
+  img.onload = () => { $("videoWait").style.display = "none"; };
+  img.onerror = () => { $("videoWait").style.display = "grid"; setTimeout(connectVideo, 1000); };
+  connectVideo();
+
+  $("startStop").onclick = () => post(st && st.running ? "/stop" : "/start");
+  $("newRace").onclick = () => post("/new-race");
+  $("mAuto").onclick = () => post("/mode", { mode: "auto" });
+  $("mManual").onclick = () => post("/mode", { mode: "manual" });
+  $("estop").onclick = () => { holding = false; post("/estop"); };
+
+  // Manual driving: send the command 10x a second while driving; the server stops the car
+  // by itself if the commands stop coming (dead-man).
+  const steer = $("steer"), power = $("power"), hold = $("hold");
+  steer.oninput = () => { $("steerV").textContent = steer.value + "%"; };
+  power.oninput = () => { $("powerV").textContent = power.value + "%"; };
+  const center = () => { steer.value = 50; steer.oninput(); };
+  for (const ev of ["pointerup", "pointercancel", "touchend", "change"]) steer.addEventListener(ev, center);
+  const setHold = (on) => { holding = on; hold.classList.toggle("active", on); hold.textContent = on ? "Driving…" : "Hold to drive"; };
+  hold.addEventListener("pointerdown", (e) => { e.preventDefault(); hold.setPointerCapture(e.pointerId); setHold(true); });
+  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) hold.addEventListener(ev, () => setHold(false));
+  addEventListener("keydown", (e) => { keys[e.key.toLowerCase()] = true; });
+  addEventListener("keyup", (e) => { keys[e.key.toLowerCase()] = false; });
+  addEventListener("blur", () => { keys = {}; setHold(false); });
+  setInterval(() => {
+    if (!st || st.mode !== "manual" || !st.running || !st.control) return;
+    let wheel = +steer.value;
+    if (keys["a"] || keys["arrowleft"]) wheel = 15;
+    if (keys["d"] || keys["arrowright"]) wheel = 85;
+    const drive = holding || keys["w"] || keys["arrowup"];
+    post("/drive", { wheel, speed: drive ? +power.value : 0 });
+  }, 100);
+
+  poll();
+})();
+</script>
+</body>
+</html>

@@ -19,6 +19,7 @@ Quick check while working: `python tools/benchmark.py --quick` (6 tracks, 30 s, 
 | `test_planner.py` | Hand-made road map: the racing line stays in the corridor, cuts toward the inside, is straighter than the guide line; an impossibly wide road is not trusted; slower before a bend the car cannot take. |
 | `test_car_model.py` | Ego-motion vs the simulator's true motion; learns a slower car that turns worse (0.8 m/s, 22 degrees) and the controller uses it; car profile save/load. |
 | `test_track_memory.py` | Hand-made drive on a known track: the map needs two agreeing laps and puts the bend where it was driven; a false start line mid-lap is ignored; a bend that does not match the map -> not sure; grip rises after clean laps and drops where there was trouble. |
+| `test_webapp.py` | Web app: page and live video served; Start drives autonomously, the emergency stop works from any phone; only one phone controls; manual driving stops when the phone goes quiet; laps counted from the start line match the simulator. |
 | `test_race.py` | A 30 s closed-loop race on the oval: at least one lap, no off-track. |
 
 Known gap (marked `xfail`): on the white-board style the road looks like the floor
