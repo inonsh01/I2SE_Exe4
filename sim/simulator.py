@@ -33,6 +33,7 @@ class Simulator:
         self.camera = Camera(camera)
         self.car = Vehicle(vehicle, track.start_pose)
         self.effects = Effects(effects, seed)
+        self._image = self.effects.world(track.image, track.px_per_m)
         self.dt = 1.0 / fps
         self.reset()
 
@@ -74,7 +75,7 @@ class Simulator:
             self.off_track_events += 1
         self._was_on_track = on_track
 
-        frame = self.camera.render(tr.image, tr.px_per_m, car.pose, tr.style.floor)
+        frame = self.camera.render(self._image, tr.px_per_m, car.pose, tr.style.floor)
         frame = self.effects.apply(frame, car.v)
         info = {
             "t": car.t, "frame": self.frame_idx,

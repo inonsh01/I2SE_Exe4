@@ -77,3 +77,15 @@ Other cars (same 12 tracks, car learned during each race):
 Lap by lap with track memory (60 s): oval 11.7, 10.2, 10.4, 9.4, 8.9, 8.9 s; random1
 9.9, 8.9, 8.8, 7.4, 7.4, 7.3, 7.2 s. Lap 1 learns the car, laps 2-3 build and confirm the
 map, from lap 4 the car knows what is past its view.
+
+Harder camera (`tools/benchmark.py --realism`: glare, shadows, shake, JPEG 35, more noise;
+our own addition, not an assignment requirement - kept as an option, not fixed):
+
+| Date | Effects | Off-track | Clean tracks | Laps |
+|---|---|---|---|---|
+| 2026-12-13 | each alone (6 quick tracks, 30 s): glare / shake / JPEG 35 + noise | 0 / 1 / 0 | - | - |
+| 2026-12-13 | shadows alone, 20% / 30% / 45% darker | 0 / 3 / 10 | - | - |
+| 2026-12-13 | all together (shadows 20%), 12 tracks | 12 | 6/12 | 24 (3 tracks never lock on) |
+
+Known weakness: perception's road model does not cope with shadows of 30% or more,
+or with all the effects at once. Worth checking on the real track before investing.

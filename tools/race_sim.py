@@ -69,9 +69,9 @@ def draw_frame(frame, state, ctrl, perc):
 
 
 def race(track_name, style, seed, seconds, headless, record=None, verbose=True, oracle=False, vehicle=None,
-         car_profile=None):
+         car_profile=None, effects=None):
     track = make_track(track_name, style, seed=seed)
-    sim = Simulator(track, CameraParams(), vehicle=vehicle, seed=seed)
+    sim = Simulator(track, CameraParams(), vehicle=vehicle, effects=effects, seed=seed)
     car = SimCar(sim, realtime=not headless)
     cfg = ControllerConfig()
     # The car learned in earlier races (race to race), refined in this one and saved again.

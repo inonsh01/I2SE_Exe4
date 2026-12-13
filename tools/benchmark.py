@@ -29,6 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from control.perception import Perception  # noqa: E402
+from sim.effects import EffectParams  # noqa: E402
 from sim.vehicle import VehicleParams  # noqa: E402
 from tools.race_sim import race  # noqa: E402
 
@@ -42,9 +43,14 @@ NO_TRACK_VIDEOS = ["demo1.mp4", "demo2.mp4", "starter_20260629103348.mp4"]
 CONFIDENT = 0.5
 
 
+# --realism: harder camera conditions (glare, shadows, shake, worse compression).
+REALISM = dict(glare_spots=25, shadows=8, shadow_depth=0.2, shake_px=2.0, shake_deg=0.7, jpeg_quality=35, noise_std=6.0)
+
+
 def _race(job):
-    (track, style, seed), seconds, vehicle = job
-    r = race(track, style, seed, seconds, headless=True, verbose=False, vehicle=VehicleParams(**vehicle))
+    (track, style, seed), seconds, vehicle, effects = job
+    r = race(track, style, seed, seconds, headless=True, verbose=False, vehicle=VehicleParams(**vehicle),
+             effects=EffectParams(**effects))
     r["name"] = f"{track}{seed}" if track == "random" else track
     return r
 
@@ -77,6 +83,7 @@ def main():
     ap.add_argument("--no-videos", action="store_true")
     ap.add_argument("--steer-deg", type=float, default=None, help="car's max steering angle (default: simulator's)")
     ap.add_argument("--max-speed", type=float, default=None, help="car's speed at Speed 100%% in m/s (default: simulator's)")
+    ap.add_argument("--realism", action="store_true", help="harder camera: glare, shadows, shake, compression")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ap.add_argument("--save", default=None, help="write the results to this JSON file")
     args = ap.parse_args()
@@ -94,7 +101,8 @@ def main():
         if not args.no_sim:
             print(f"Simulator: {len(tracks)} tracks x {seconds:.0f} s"
                   + (f", car {vehicle}" if vehicle else ""), flush=True)
-            out["sim"] = pool.map(_race, [(t, seconds, vehicle) for t in tracks])
+            effects = REALISM if args.realism else {}
+            out["sim"] = pool.map(_race, [(t, seconds, vehicle, effects) for t in tracks])
         if not args.no_videos and not args.quick:
             print("Real videos ...", flush=True)
             out["videos"] = pool.map(_video, TRACK_VIDEOS + NO_TRACK_VIDEOS)
