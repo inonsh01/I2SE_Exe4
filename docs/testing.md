@@ -20,6 +20,7 @@ Quick check while working: `python tools/benchmark.py --quick` (6 tracks, 30 s, 
 | `test_car_model.py` | Ego-motion vs the simulator's true motion; learns a slower car that turns worse (0.8 m/s, 22 degrees) and the controller uses it; car profile save/load. |
 | `test_track_memory.py` | Hand-made drive on a known track: the map needs two agreeing laps and puts the bend where it was driven; a false start line mid-lap is ignored; a bend that does not match the map -> not sure; grip rises after clean laps and drops where there was trouble. |
 | `test_webapp.py` | Web app: page and live video served; Start drives autonomously, the emergency stop works from any phone; only one phone controls; manual driving stops when the phone goes quiet; laps counted from the start line match the simulator. |
+| `test_track_memory.py` (racing line) | On a known bend: outside before, inside at the apex, outside after; never past the half width; straighter than the road. |
 | `test_race.py` | A 30 s closed-loop race on the oval: at least one lap, no off-track. |
 
 Known gap (marked `xfail`): on the white-board style the road looks like the floor
@@ -63,6 +64,8 @@ Track videos ~78% confident; videos without a track 0%.
 | 2026-12-12 | Controller: lookahead goal only ahead of the nearest line point (hairpin / S-bend) | 1 | 11/12 | 47 | 76.7% | 0% |
 | 2026-12-13 | Learning the car from the camera (speed, turning, response time) | 0 | 12/12 | 52 | 76.7% | 0% |
 | 2026-12-13 | Track memory: map after two agreeing laps, bends past the view from the map, grip per stretch | 0 | 12/12 | 57 | 76.7% | 0% |
+| 2026-12-13 | Branch racing-line: no fixed speed limit (100%); from lap 3 the lap's racing line (outside - apex - inside) sets where the line ends in view | 0 | 12/12 | 56 | 76.7% | 0% |
+| 2026-12-13 | Calibration accepts 3 dashes when the line is very clear (contrast >= 2x, shape >= 0.75): random10 starts at 0.2 s instead of ~18 s (4 -> 6 laps); random6 no longer waits and meets its old start-line exit (1) | 1 | 11/12 | 58 | 76.7% | 0% |
 
 Start-line detection on the real videos (strict: alternating black/white squares, within
 35 cm): 7 of ~10,000 frames, some on the real start line, some on red/white curbs.
@@ -90,3 +93,42 @@ our own addition, not an assignment requirement - kept as an option, not fixed):
 
 Known weakness: perception's road model does not cope with shadows of 30% or more,
 or with all the effects at once. Worth checking on the real track before investing.
+
+Racing line (branch racing-line, random1): at the apex the car is ~4 cm toward the inside
+(was ~1 cm); near-car curvature of the line median 1.07 vs 1.58 1/m on the road middle.
+Best laps: random1 7.20 -> 6.72 s, random3 7.64 -> 7.08 s, oval 8.88 -> 8.60 s.
+Sideways acceleration limit (speed plan): 1.0 m/s2 -> 0 off-track; 1.5 -> 4; 2.0 -> 8 (59 laps).
+Kept at 1.0; the grip factor per stretch (track memory) raises it lap by lap where it is safe.
+
+Speed rule (branch racing-line): past the end of the view the planner always assumes the
+sharpest bend this car can turn, and must be able to slow down for it within what the
+camera sees (response time x speed + braking distance). The track map may only lower the
+speed, never raise it (its position error is ~10-20 cm). So the top speed follows from the
+view length, the learned response time and the car's real speed: a slow car may use 100%,
+a fast one is held back. The racing line keeps 3 cm from the road edge (the car's own
+tracking error at speed). Result: 0 off-track, 12/12 clean, 57 laps.
+
+Known limits of the random tracks (not worth tuning for; real tracks are not like this):
+- random6: the start line sits in an S-bend, followed by a bend of 8.5 cm radius - sharper
+  than the car can turn at all (11 cm). Driven without exits now, but with no margin.
+- random4, random7: the dashed line is almost the road's color (contrast 20-45; real
+  tracks are white on dark or black on white). random4 waits 28%, random7 never starts.
+
+Other cars with the speed rule (branch racing-line, 12 tracks, car learned during each race):
+
+| Car | Off-track | Note |
+|---|---|---|
+| normal (1.2 m/s at 100%, 30 degrees) | 0 | 57 laps |
+| slow (0.6 m/s at 100%) | 0 | after learning: median command 92%, at 95%+ 42% of the time |
+| turns worse (22 degrees) | 8 | main: 4 (same cause, see below) |
+| fast (1.8 m/s at 100%) | 48 | main: 13; very fast cars are out of scope |
+
+Why the 22-degree car leaves the track (same on main): the car starts by assuming it
+steers 30 degrees, so until it has learned its real steering it turns ~30% less than it
+thinks and drifts out of bends. 6 of its 8 exits are in the first lap (6-10 s), before the
+steering is learned; main exits at the same places (random2, random8). The extra exits on
+the branch are timing luck: on the oval main learned its steering at 5 s and the branch at
+12 s, with the same steering seen. The learned value is also sometimes off (random2: 0.08
+instead of 0.124 1/m per Wheel %). Fix for the real car, no code needed: measure the car's
+steering once (docs/calibration.md), save it as a car profile and race with
+--car-profile, so the first lap already uses the right number.

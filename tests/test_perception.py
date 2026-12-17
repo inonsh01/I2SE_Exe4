@@ -89,3 +89,18 @@ def test_no_start_line_on_a_plain_track():
     p0, p1 = tr.centerline[300], tr.centerline[301]           # far from the start line
     frame, _ = sim.reset(pose=(float(p0[0]), float(p0[1]), float(np.arctan2(p1[1] - p0[1], p1[0] - p0[0]))))
     assert not run(Perception(), frame).start_line
+
+
+def test_clear_line_with_long_dashes_locks_quickly():
+    """random 10: long dashes and gaps leave only 3 in view; a very clear line must
+    still be accepted at once (it used to wait ~18 s for a 4th dash)."""
+    from sim.camera import CameraParams
+    from sim.simulator import Simulator
+    from sim.track import make_track
+    sim = Simulator(make_track("random", "random", seed=10), CameraParams(), seed=10)
+    perc = Perception()
+    frame, _ = sim.reset()
+    for _ in range(25):                            # 1 s, the car standing still
+        st = perc.process(frame)
+        frame, _ = sim.step(50, 0)
+    assert st.line_source == "dashes" and st.line_conf > 0.5

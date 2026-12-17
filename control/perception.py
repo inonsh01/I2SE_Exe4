@@ -54,6 +54,10 @@ class PerceptionConfig:
     calib_min_conf: float = 0.6     # confident,
     calib_min_conf_strong: float = 0.45  # (less needed for very clear paint: contrast >= 2x the minimum)
     calib_min_contrast: float = 60.0  # high contrast (track paint; floor grain/specks are ~20-40),
+    calib_min_dashes: int = 4       # dashes needed to decide that a dashed line exists ...
+    calib_min_dashes_clear: int = 3  # ... or this many when the line is very clear (long dashes and
+    calib_clear_conf: float = 0.75  #     gaps leave only 3 in view): contrast >= 2x the minimum and
+                                    #     a line shape at least this good
     calib_max_jump_m: float = 0.03  # and not jumping between frames
     calib_max_spread: float = 15.0  # the floor sample must be this uniform (Lab units)
     road_tol_min: float = 18.0      # Lab color distance
@@ -731,16 +735,20 @@ class Perception:
             # Accept only a clear dashed line that stays put over several frames
             # (random floor specks can line up once, not frame after frame).
             ok = False
-            if cand_det is not None and cand_det["poly"] is not None and int(cand_det["inliers"].sum()) >= 4:
+            n_in = int(cand_det["inliers"].sum()) if cand_det is not None and cand_det["poly"] is not None else 0
+            if n_in >= c.calib_min_dashes_clear:
                 contrast = float(np.median(cand_det["peaks"][cand_det["inliers"]]))
-                need = c.calib_min_conf_strong if contrast >= 2 * c.calib_min_contrast else c.calib_min_conf
-                ok = contrast >= c.calib_min_contrast and cand_det["conf_shape"] >= need
+                if n_in >= c.calib_min_dashes:
+                    need = c.calib_min_conf_strong if contrast >= 2 * c.calib_min_contrast else c.calib_min_conf
+                    ok = contrast >= c.calib_min_contrast and cand_det["conf_shape"] >= need
+                else:
+                    ok = contrast >= 2 * c.calib_min_contrast and cand_det["conf_shape"] >= c.calib_clear_conf
             pr = cand_det["path"] if cand_det is not None else None
             if not ok and pr is not None:
                 n_strong = int(cand_det["inliers"].sum())
                 # Weak points help to drive, not to decide that a dashed line exists at all
                 # (floor specks + blobs can line up): calibration needs 4 real dashes.
-                enough = n_strong >= 4
+                enough = n_strong >= c.calib_min_dashes
             if not ok and pr is not None and enough:
                 pc = float(np.median(pr["peaks"]))
                 need = c.calib_min_conf_strong if pc >= 2 * c.calib_min_contrast else c.calib_min_conf

@@ -206,7 +206,7 @@ recording, benchmark) · `webapp/`.
 **Control loop (per frame):**
 1. Newest frame → **perception** → guide line + drivable-road map.
 2. **Planner – corridor:** along the guide line, how far left and right the car may go and stay on the road (minus a margin). No edges seen → narrow corridor around the guide line.
-3. **Planner – racing line:** straighten the guide line like an elastic band, never leaving the corridor (outside → apex → outside). If it is still sharper than the car can turn, slow down early and take the widest arc the corridor allows.
+3. **Planner – racing line:** straighten the guide line like an elastic band, never leaving the corridor (outside → apex → outside). From lap 3 (track map known) the racing line of the whole lap is planned once (straightest line within the road, outside → apex → outside) and tells where the line should be at the end of the view; in view it is still straightened on what the camera sees. If it is still sharper than the car can turn, slow down early and take the widest arc the corridor allows.
 4. **Planner – speed:** at every point of the racing line, the speed its curvature allows; the car must be able to brake to it in time (after the command/motor lag), and to an unknown sharp bend just past the end of its view (known from lap memory on later laps).
 5. **Controller:** Pure Pursuit on the racing line, planned speed, driving states.
 6. Send command; draw overlay; log.

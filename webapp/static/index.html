@@ -81,6 +81,9 @@
   .stat .k { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
   .stat .v { font-size: 26px; font-weight: 700; line-height: 1.2; white-space: nowrap; }
   .stat .v small { font-size: 14px; color: var(--muted); font-weight: 600; }
+  .legend { display: flex; gap: 14px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 14px; height: 4px; border-radius: 2px; display: inline-block; }
   .sub { color: var(--muted); font-size: 13px; margin-top: 10px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
 
   /* Wheel / Speed meters */
@@ -187,6 +190,7 @@
         <div class="stat"><div class="k">Best</div><div class="v num" id="best">–</div></div>
       </div>
       <div class="sub"><span id="map">Track map: learning</span><span id="truth"></span></div>
+      <div class="legend" aria-hidden="true"><span><i style="background:#ffe600"></i>Dashed line (guide)</span><span><i style="background:#ff50ff"></i>Planned line</span></div>
     </div>
 
     <div class="card meters">
@@ -275,7 +279,8 @@
     $("laps").textContent = s.laps;
     $("cur").innerHTML = s.current_lap == null ? "–" : fmt(s.current_lap) + "<small>s</small>";
     $("best").innerHTML = s.best_lap == null ? "–" : fmt(s.best_lap) + "<small>s</small>";
-    $("map").textContent = "Track map: " + (s.map_ready ? "ready" : "learning");
+    $("map").textContent = "Track map: " + (s.map_ready ? "ready" : "learning")
+      + (s.racing_line ? " · racing line on" : "");
     $("truth").textContent = s.sim_laps == null ? "" : `Simulator check: ${s.sim_laps} laps, ${s.sim_off_track} off-track`;
     $("wheelV").textContent = Math.round(s.wheel) + "%";
     $("speedV").textContent = Math.round(s.speed) + "%";

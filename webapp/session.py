@@ -176,6 +176,7 @@ class RaceSession:
                 "best_lap": min(lap_times) if lap_times else None,
                 "current_lap": round(cur, 1) if cur is not None else None,
                 "map_ready": bool(mem is not None and mem.length is not None),
+                "racing_line": bool(mem is not None and mem.race_ready()),
                 "sim_laps": info.get("laps"), "sim_off_track": info.get("off_track_events"),
                 "recording": self._rec["dir"] if self._rec else None,
                 "control": self._may_control(client),
@@ -211,8 +212,11 @@ class RaceSession:
                 if self.running and self.cfg.race_seconds and t - self.t_start >= self.cfg.race_seconds:
                     self._end_run("race over")
                     wheel, speed = self.wheel, self.speed = 50.0, 0.0
+                plan = self.ctrl.plan if (self.mode == AUTO and self.running
+                                          and self.ctrl.state in (self.ctrl.NORMAL, self.ctrl.ROAD)) else None
                 over = draw_overlay(frame, self.ctrl.used_state or st, self.perc.cam, wheel, speed,
-                                    self.ctrl.state if self.mode == AUTO else "MANUAL", debug=False)
+                                    self.ctrl.state if self.mode == AUTO else "MANUAL", debug=False,
+                                    racing_line=plan.line if plan is not None else None)
                 if self._rec:
                     self._record(frame, over, t, wheel, speed)
             car.send(wheel, speed)
