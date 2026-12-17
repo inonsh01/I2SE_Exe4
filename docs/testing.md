@@ -120,5 +120,15 @@ Other cars with the speed rule (branch racing-line, 12 tracks, car learned durin
 |---|---|---|
 | normal (1.2 m/s at 100%, 30 degrees) | 0 | 57 laps |
 | slow (0.6 m/s at 100%) | 0 | after learning: median command 92%, at 95%+ 42% of the time |
-| turns worse (22 degrees) | 8 | main: 3 |
+| turns worse (22 degrees) | 8 | main: 4 (same cause, see below) |
 | fast (1.8 m/s at 100%) | 48 | main: 13; very fast cars are out of scope |
+
+Why the 22-degree car leaves the track (same on main): the car starts by assuming it
+steers 30 degrees, so until it has learned its real steering it turns ~30% less than it
+thinks and drifts out of bends. 6 of its 8 exits are in the first lap (6-10 s), before the
+steering is learned; main exits at the same places (random2, random8). The extra exits on
+the branch are timing luck: on the oval main learned its steering at 5 s and the branch at
+12 s, with the same steering seen. The learned value is also sometimes off (random2: 0.08
+instead of 0.124 1/m per Wheel %). Fix for the real car, no code needed: measure the car's
+steering once (docs/calibration.md), save it as a car profile and race with
+--car-profile, so the first lap already uses the right number.
