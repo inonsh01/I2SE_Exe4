@@ -67,6 +67,9 @@ class ControllerConfig:
     offtrack_speed: float = 18.0
     offtrack_wheel_delta: float = 40.0  # how hard to turn back toward the road
     road_speed: float = 25.0            # ROAD state: no dashed line, driving on the middle of the seen road
+    # Racing line (lap 3 on): keep this far from the road edge - the car's own tracking error
+    # at racing speed is a few cm, so the line must not use the last centimeter.
+    race_margin_m: float = 0.03
     # Learn the car while driving (control/car_model.py): its real speed per Speed %,
     # how sharp it turns, its response time. The planner and steering use what is learned.
     learn_car: bool = True
@@ -218,7 +221,7 @@ class Controller:
                                    trouble=trouble, off_track=self.state == self.OFF_TRACK)
                 if self.memory.known() and self.memory.race_off is None:
                     pc = self.planner.cfg               # the road as learned, minus the car and a margin
-                    self.memory.plan_race_line(self.planner.road_half - pc.car_half_width_m - pc.margin_m)
+                    self.memory.plan_race_line(self.planner.road_half - pc.car_half_width_m - self.cfg.race_margin_m)
         return wheel, speed
 
     def _step(self, st: TrackState, racing: bool) -> tuple[float, float]:

@@ -99,3 +99,26 @@ Racing line (branch racing-line, random1): at the apex the car is ~4 cm toward t
 Best laps: random1 7.20 -> 6.72 s, random3 7.64 -> 7.08 s, oval 8.88 -> 8.60 s.
 Sideways acceleration limit (speed plan): 1.0 m/s2 -> 0 off-track; 1.5 -> 4; 2.0 -> 8 (59 laps).
 Kept at 1.0; the grip factor per stretch (track memory) raises it lap by lap where it is safe.
+
+Speed rule (branch racing-line): past the end of the view the planner always assumes the
+sharpest bend this car can turn, and must be able to slow down for it within what the
+camera sees (response time x speed + braking distance). The track map may only lower the
+speed, never raise it (its position error is ~10-20 cm). So the top speed follows from the
+view length, the learned response time and the car's real speed: a slow car may use 100%,
+a fast one is held back. The racing line keeps 3 cm from the road edge (the car's own
+tracking error at speed). Result: 0 off-track, 12/12 clean, 57 laps.
+
+Known limits of the random tracks (not worth tuning for; real tracks are not like this):
+- random6: the start line sits in an S-bend, followed by a bend of 8.5 cm radius - sharper
+  than the car can turn at all (11 cm). Driven without exits now, but with no margin.
+- random4, random7: the dashed line is almost the road's color (contrast 20-45; real
+  tracks are white on dark or black on white). random4 waits 28%, random7 never starts.
+
+Other cars with the speed rule (branch racing-line, 12 tracks, car learned during each race):
+
+| Car | Off-track | Note |
+|---|---|---|
+| normal (1.2 m/s at 100%, 30 degrees) | 0 | 57 laps |
+| slow (0.6 m/s at 100%) | 0 | after learning: median command 92%, at 95%+ 42% of the time |
+| turns worse (22 degrees) | 8 | main: 3 |
+| fast (1.8 m/s at 100%) | 48 | main: 13; very fast cars are out of scope |

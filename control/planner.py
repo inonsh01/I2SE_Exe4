@@ -59,10 +59,8 @@ class PlannerConfig:
     lat_accel_mps2: float = 1.0         # allowed sideways acceleration: v = sqrt(a / curvature)
     brake_mps2: float = 0.5
     lag_s: float = 0.4                  # command latency + motor lag
-    unseen_curv: float = 13.0           # assume a bend this sharp (1/m) just past the end of view
     min_speed: float = 18.0
     map_preview_m: float = 0.60         # with a track map: look this far past the view for bends
-    map_min_curv: float = 2.0           # never assume less than this past the view (1/m)
     curv_window_m: float = 0.06
 
 
@@ -280,12 +278,15 @@ class Planner:
         a_lat = c.lat_accel_mps2 * grip
         v_here = np.minimum(np.sqrt(a_lat / np.maximum(ka, 1e-3)), v_max)
         v_here[ka > self.k_car] = v_min                         # sharper than the car can turn
-        if known:                                               # past the view: from the map
-            k_next = max(memory.max_curv_ahead(s[-1], s[-1] + c.map_preview_m), c.map_min_curv)
-            g_next = float(memory.grip_at(np.array([s[-1] + 0.1]))[0])
-        else:                                                   # past the view: assume a sharp bend
-            k_next, g_next = c.unseen_curv, 1.0
-        v_here = np.append(v_here, np.sqrt(c.lat_accel_mps2 * g_next / k_next))
+        # Past the view: always assume the sharpest bend this car can turn (camera-only
+        # rule: the car must be able to slow down for it within what it sees). The map
+        # (position error ~10-20 cm) may only make this slower, never faster. So the top
+        # speed follows from the view length, the response time and the braking - a slow
+        # car may reach 100%, a fast one is held back.
+        k_next = self.k_car / c.turn_safety
+        if known:
+            k_next = max(k_next, memory.max_curv_ahead(s[-1], s[-1] + c.map_preview_m))
+        v_here = np.append(v_here, np.sqrt(c.lat_accel_mps2 / k_next))
         s = np.append(s, s[-1] + 0.01)
         v_now = speed_now / c.speed_pct_per_mps
         dist = np.maximum(s - v_now * c.lag_s, 0.0)             # braking starts after the lag
