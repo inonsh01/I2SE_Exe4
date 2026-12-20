@@ -38,6 +38,9 @@ class TrackMemoryConfig:
     check_window_m: float = 0.30        # compare the last this-much of driving with the map
     check_tol: float = 4.0              # mean curvature difference (1/m) that means "not where we think"
     curv_margin: float = 1.3            # bends ahead from the map: plan for a bit sharper
+    # Racing line for the whole lap, once the map is known (lap 3 on):
+    race_step_m: float = 0.05           # resolution of the racing line
+    race_smooth: float = 1e-4           # keeps the line from wiggling where it is free
 
 
 class TrackMemory:
@@ -59,6 +62,8 @@ class TrackMemory:
         self._off: set[int] = set()
         self._near_line = False
         self._cand = None               # length of the last lap, until two laps agree
+        self.race_off = None            # racing line: offset from the road middle per bin (m, + = right)
+        self.race_curv = None           # its curvature per bin (1/m)
 
     # Recording ------------------------------------------------------------------
     def update(self, ds: float, dtheta: float, start_line: bool, start_dist: float,
@@ -155,9 +160,64 @@ class TrackMemory:
         return self.curv[idx]
 
     def max_curv_ahead(self, d0: float, d1: float) -> float:
-        """Sharpest bend (|1/m|, with a margin) between d0 and d1 meters ahead of the car."""
+        """Sharpest bend (|1/m|, with a margin) between d0 and d1 meters ahead of the car
+        - on the racing line once there is one (it is straighter than the road)."""
         ss = self.s + np.arange(d0, d1 + 1e-9, self.cfg.bin_m)
-        return float(np.abs(self.curv_at(ss)).max() * self.cfg.curv_margin) if len(ss) else 0.0
+        if not len(ss):
+            return 0.0
+        k = self.race_curv if self.race_curv is not None else self.curv
+        idx = np.clip(np.round(ss / self.cfg.bin_m).astype(int) % len(k), 0, len(k) - 1)
+        return float(np.abs(k[idx]).max() * self.cfg.curv_margin)
+
+    # Racing line ------------------------------------------------------------------
+    def plan_race_line(self, half_width_m: float):
+        """The straightest line around the whole lap that stays within +-half_width_m of
+        the road middle: outside before a bend, inside at its apex, outside after it.
+
+        In track coordinates (distance s, offset d to the right), the line's curvature
+        is about k(s) + d''(s); minimize the sum of its squares with |d| <= half width
+        (a small box-constrained least-squares problem, solved by fixing the points
+        that hit the road edge and solving again)."""
+        c = self.cfg
+        if self.curv is None or half_width_m <= 0.005:
+            return
+        h = c.race_step_m
+        n = max(8, int(round(self.length / h)))
+        h = self.length / n
+        s = np.arange(n) * h
+        k = np.interp(s, np.arange(len(self.curv)) * c.bin_m, self.curv)
+        D2 = (np.roll(np.eye(n), 1, 1) - 2 * np.eye(n) + np.roll(np.eye(n), -1, 1)) / h ** 2
+        A = D2.T @ D2 + c.race_smooth / h ** 4 * np.eye(n)
+        b = -D2.T @ k
+        d = np.zeros(n)
+        fixed = np.zeros(n, bool)
+        for _ in range(50):
+            free = ~fixed
+            if not free.any():
+                break
+            rhs = b[free] - A[np.ix_(free, fixed)] @ d[fixed]
+            d[free] = np.linalg.solve(A[np.ix_(free, free)], rhs)
+            out = free & (np.abs(d) > half_width_m)
+            # let go of edge points that the line would pull back inside
+            grad = A @ d - b
+            back = fixed & (np.sign(d) * grad > 0)
+            if not out.any() and not back.any():
+                break
+            d[out] = np.sign(d[out]) * half_width_m
+            fixed = (fixed | out) & ~back
+        d = np.clip(d, -half_width_m, half_width_m)
+        bins = np.arange(len(self.curv)) * c.bin_m
+        self.race_off = np.interp(bins, np.append(s, self.length), np.append(d, d[0]))
+        kr = k + D2 @ d
+        self.race_curv = np.interp(bins, np.append(s, self.length), np.append(kr, kr[0]))
+
+    def race_ready(self) -> bool:
+        return self.known() and self.race_off is not None
+
+    def race_offset_ahead(self, d: np.ndarray) -> np.ndarray:
+        """Racing-line offset (m, + = right of the road middle) at these distances ahead."""
+        idx = np.round((self.s + np.asarray(d)) / self.cfg.bin_m).astype(int) % len(self.race_off)
+        return self.race_off[idx]
 
     def grip_at(self, d: np.ndarray) -> np.ndarray:
         """Grip factor at these distances ahead of the car."""
