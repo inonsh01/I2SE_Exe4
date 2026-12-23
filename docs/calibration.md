@@ -39,6 +39,9 @@ every length above grows by 5/4.5.
 | Video | 1280×720, ~24-25 fps | `tools/car_view.py` |
 | Video delay, low-delay decoding (used) | median 0.16 s, max 0.22 s | `tools/car_delay.py` |
 | Video delay, OpenCV's normal decoding | median 0.46 s, max 0.61 s | `tools/car_delay.py` |
+| Speed % that already turns the wheels (in the air) | 8% or less | `tools/car_command_test.py`; on the floor it may need more |
+| Steering direction, forward, emergency stop | correct | `tools/car_command_test.py` |
+| Stops by itself when we go silent | ~1 s | 1.26-1.28 s in 3 runs, minus ~0.25 s human reaction |
 
 The delay is from a change in front of the camera to the frame in our code. The time from
 sending a command until the car moves is not measured yet and comes on top of it.

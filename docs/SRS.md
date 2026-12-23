@@ -182,7 +182,7 @@ command-sink interfaces, so perception and control never know which one is in us
 ### 3.6 Software system attributes
 | Attribute | Requirement |
 |---|---|
-| Reliability | Any crash or lost connection ⇒ stop + center within 0.5 s; a full race needs no manual intervention. |
+| Reliability | Our code stops giving commands (WiFi up) ⇒ stop + center within 0.5 s. WiFi lost or the program dies ⇒ the car stops by itself after ~1 s (measured 2026-12-23; cannot be shortened from the laptop); a full race needs no manual intervention. |
 | Availability | Emergency stop works in any state; ready to race within 1 min of connecting. |
 | Security | Web app on the local network only; one controller commands the car at a time. |
 | Maintainability | Separate modules with clear interfaces (3.7); automated tests for perception and control; no magic numbers. |

@@ -1,0 +1,61 @@
+"""Car commands, checked against a local UDP socket instead of the car."""
+import socket
+import time
+
+import pytest
+
+from car.commands import STOP, CarCommands, build_packet
+
+
+@pytest.fixture
+def fake_car():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.settimeout(1.0)
+    yield sock
+    sock.close()
+
+
+def last_packet(sock, seconds):
+    """The last packet that arrives within `seconds` (None if none does)."""
+    end, packet = time.monotonic() + seconds, None
+    while (left := end - time.monotonic()) > 0:
+        sock.settimeout(left)
+        try:
+            packet = sock.recv(64)
+        except TimeoutError:
+            break
+    return packet
+
+
+def test_packet_matches_the_starter_code():
+    assert build_packet(50, 0).hex() == "ca47d500000000006680808000008099"
+    assert build_packet(50, 8).hex() == "ca47d5000000000066808a8000008a99"     # gentle forward
+
+
+def test_steering_range_and_limits():
+    assert (build_packet(0, 0)[9], build_packet(100, 0)[9]) == (0x40, 0xC0)
+    assert build_packet(-20, 300) == build_packet(0, 100)
+
+
+def test_not_a_number_means_stop():
+    assert build_packet(float("nan"), 50) == build_packet(*STOP)
+    assert build_packet(50, float("nan")) == build_packet(*STOP)
+
+
+def test_command_is_repeated_then_stops_by_itself(fake_car):
+    car = CarCommands(fake_car.getsockname(), timeout_s=0.3)
+    try:
+        car.send(70, 20)
+        assert last_packet(fake_car, 0.2) == build_packet(70, 20)
+        assert last_packet(fake_car, 0.4) == build_packet(*STOP)       # nobody called send() again
+    finally:
+        car.close()
+
+
+def test_close_stops_the_car(fake_car):
+    car = CarCommands(fake_car.getsockname())
+    car.send(70, 20)
+    time.sleep(0.1)
+    car.close()
+    assert last_packet(fake_car, 0.2) == build_packet(*STOP)
