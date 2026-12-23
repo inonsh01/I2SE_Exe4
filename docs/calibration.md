@@ -32,6 +32,17 @@ pixels on that row is `W = du·h / dv` (independent of the lens focal length `f`
 All lengths scale with the assumed camera height: if the real height is 5 cm,
 every length above grows by 5/4.5.
 
+## Measured on the real car (2026-12-23)
+
+| What | Value | How |
+|---|---|---|
+| Video | 1280×720, ~24-25 fps | `tools/car_view.py` |
+| Video delay, low-delay decoding (used) | median 0.16 s, max 0.22 s | `tools/car_delay.py` |
+| Video delay, OpenCV's normal decoding | median 0.46 s, max 0.61 s | `tools/car_delay.py` |
+
+The delay is from a change in front of the camera to the frame in our code. The time from
+sending a command until the car moves is not measured yet and comes on top of it.
+
 ## Check from perception (bird's-eye view of the real videos, Dec 2026)
 
 With the parameters above, straight road in the bird's-eye view (BEV) has
