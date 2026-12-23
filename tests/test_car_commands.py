@@ -38,6 +38,25 @@ def test_steering_range_and_limits():
     assert build_packet(-20, 300) == build_packet(0, 100)
 
 
+def test_reverse_only_when_allowed():
+    assert build_packet(50, -8, allow_reverse=True).hex() == "ca47d500000000006680768000007699"  # starter's gentle backward
+    assert build_packet(50, -100, allow_reverse=True)[10] == 0x00
+    assert build_packet(50, -300, allow_reverse=True) == build_packet(50, -100, allow_reverse=True)
+    assert build_packet(50, -8) == build_packet(*STOP)                  # default: never backward
+    assert build_packet(50, 8, allow_reverse=True) == build_packet(50, 8)
+
+
+def test_sender_drives_backward_only_when_allowed(fake_car):
+    for allow, expected in ((True, build_packet(50, -10, allow_reverse=True)), (False, build_packet(*STOP))):
+        car = CarCommands(fake_car.getsockname(), allow_reverse=allow)
+        try:
+            car.send(50, -10)
+            assert last_packet(fake_car, 0.2) == expected
+        finally:
+            car.close()
+        last_packet(fake_car, 0.2)                                      # drain the stop packets
+
+
 def test_not_a_number_means_stop():
     assert build_packet(float("nan"), 50) == build_packet(*STOP)
     assert build_packet(50, float("nan")) == build_packet(*STOP)

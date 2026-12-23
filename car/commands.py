@@ -11,26 +11,37 @@ CAR_ADDRESS = ("172.16.11.1", 23458)           # from the course starter code
 PACKET = bytes.fromhex("ca 47 d5 00 00 00 00 00 66 80 80 80 00 00 80 99")
 STEER_LEFT, STEER_RIGHT = 0x40, 0xC0           # full lock; 0x80 = straight
 THROTTLE_STOP, THROTTLE_MAX = 0x80, 0xFF       # starter code's gentle forward 0x8A = Speed 8%
+THROTTLE_REVERSE_MAX = 0x00                    # below 0x80 = backward; starter's gentle backward 0x76 = Speed -8%
 STOP = (50.0, 0.0)
 
 
-def build_packet(wheel: float, speed: float) -> bytes:
-    """Wheel % and Speed % -> the car's 16 bytes. Anything that is not a number means stop."""
+def build_packet(wheel: float, speed: float, allow_reverse: bool = False) -> bytes:
+    """Wheel % and Speed % -> the car's 16 bytes. Anything that is not a number means stop.
+
+    Speed is 0-100 forward. With allow_reverse, -100-0 drives backward; without it, a
+    negative speed is a stop, so the autonomous code can never reverse by mistake.
+    """
     if not (math.isfinite(wheel) and math.isfinite(speed)):
         wheel, speed = STOP
-    wheel, speed = min(max(wheel, 0.0), 100.0), min(max(speed, 0.0), 100.0)
+    low = -100.0 if allow_reverse else 0.0
+    wheel, speed = min(max(wheel, 0.0), 100.0), min(max(speed, low), 100.0)
     packet = bytearray(PACKET)
     packet[9] = round(STEER_LEFT + wheel / 100 * (STEER_RIGHT - STEER_LEFT))
-    packet[10] = round(THROTTLE_STOP + speed / 100 * (THROTTLE_MAX - THROTTLE_STOP))
+    top = THROTTLE_MAX if speed >= 0 else THROTTLE_REVERSE_MAX
+    packet[10] = round(THROTTLE_STOP + abs(speed) / 100 * (top - THROTTLE_STOP))
     packet[14] = packet[9] ^ packet[10] ^ packet[11]
     return bytes(packet)
 
 
 class CarCommands:
-    """A CommandSink (control/interfaces.py) for the car. No new command for timeout_s = stop."""
+    """A CommandSink (control/interfaces.py) for the car. No new command for timeout_s = stop.
 
-    def __init__(self, address: tuple[str, int] = CAR_ADDRESS, timeout_s: float = 0.5):
-        self.address, self.timeout_s = address, timeout_s
+    allow_reverse=True lets a negative speed drive backward (manual driving only).
+    """
+
+    def __init__(self, address: tuple[str, int] = CAR_ADDRESS, timeout_s: float = 0.5,
+                 allow_reverse: bool = False):
+        self.address, self.timeout_s, self.allow_reverse = address, timeout_s, allow_reverse
         self._command = (*STOP, time.monotonic())
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._done = threading.Event()
@@ -60,6 +71,6 @@ class CarCommands:
 
     def _transmit(self, wheel: float, speed: float):
         try:
-            self._sock.sendto(build_packet(wheel, speed), self.address)
+            self._sock.sendto(build_packet(wheel, speed, self.allow_reverse), self.address)
         except OSError:                        # WiFi is down: keep trying
             pass
