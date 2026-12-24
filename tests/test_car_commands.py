@@ -38,6 +38,11 @@ def test_steering_range_and_limits():
     assert build_packet(-20, 300) == build_packet(0, 100)
 
 
+def test_stronger_steering_keeps_the_center():
+    assert [build_packet(w, 0, reach=0x7F)[9] for w in (0, 50, 100)] == [0x01, 0x80, 0xFF]
+    assert build_packet(0, 0, reach=500)[9] == 0x01
+
+
 def test_not_a_number_means_stop():
     assert build_packet(float("nan"), 50) == build_packet(*STOP)
     assert build_packet(50, float("nan")) == build_packet(*STOP)
