@@ -182,6 +182,40 @@ def _random_points(rng: np.random.Generator) -> list:
 # -----------------------------------------------------------------------------
 
 
+# The pink board, measured (docs/calibration.md): 12 cm road, pieces in driving order as
+# (kind, length along the middle of the road in m; + = left bend, - = right).
+BOARD_PIECES = [("S", 0.665), ("L90", 0.14), ("S", 0.36), ("L180", 0.31), ("S", 0.15),
+                ("R90", 0.17), ("S", 0.185), ("R90", 0.19), ("S", 0.15), ("L180", 0.28),
+                ("S", 0.355), ("L90", 0.14)]
+
+
+def _pieces_points(pieces, reverse=False, step_m=0.01) -> list:
+    """Straights and arcs -> centerline points (closed: the small measuring error is spread
+    along the lap). reverse: the same board driven the other way round."""
+    if reverse:
+        flip = {"L90": "R90", "R90": "L90", "L180": "R180", "R180": "L180", "S": "S"}
+        pieces = [(flip[k], n) for k, n in reversed(pieces)]
+    # Start 20 cm into the longest straight, as a car is placed on the board.
+    i = max(range(len(pieces)), key=lambda j: pieces[j][1] if pieces[j][0] == "S" else -1)
+    pieces = pieces[i:] + pieces[:i]
+    pieces = [("S", pieces[0][1] - 0.20)] + pieces[1:] + [("S", 0.20)]
+    x, y, th, pts = 0.0, 0.0, 0.0, [(0.0, 0.0)]
+    for kind, length in pieces:
+        # (the simulator's heading grows when the car turns RIGHT: a left bend turns it down)
+        turn = 0.0 if kind == "S" else np.radians(float(kind[1:])) * (-1 if kind[0] == "L" else 1)
+        n = max(2, int(np.ceil(length / step_m)))
+        for _ in range(n):
+            th_mid = th + turn / n / 2
+            x, y = x + length / n * np.cos(th_mid), y + length / n * np.sin(th_mid)
+            th += turn / n
+            pts.append((x, y))
+    pts = np.array(pts[:-1])
+    gap = np.array([x, y]) - np.array([0.0, 0.0])
+    pts -= np.linspace(0, 1, len(pts))[:, None] * gap[None, :]
+    pts -= pts.min(axis=0) - 0.15
+    return [tuple(p) for p in pts]
+
+
 @dataclass
 class Track:
     image: np.ndarray        # top-down BGR image
@@ -309,12 +343,15 @@ def render_topdown(centerline_m: np.ndarray, road_width_m: float, style: TrackSt
 
 def make_track(preset: str = "oval_s", style: str | TrackStyle = "white_board",
                px_per_m: float = 800.0, seed: int | None = None) -> Track:
-    """Build a track from a preset shape ('oval_s', 'snake', 'random') and a style
+    """Build a track from a preset shape ('oval_s', 'snake', 'random', 'board' = the pink
+    board as measured, 'board_rev' = driven the other way round) and a style
     ('dark_mat', 'white_board', 'random', 'course' (any course, see random_course_style)
     or a TrackStyle)."""
     rng = np.random.default_rng(seed)
     if preset == "random":
         points, road_width = _random_points(rng), float(rng.uniform(0.16, 0.24))
+    elif preset in ("board", "board_rev"):
+        points, road_width = _pieces_points(BOARD_PIECES, reverse=preset == "board_rev"), 0.12
     else:
         cfg = PRESETS[preset]
         points = [(x * cfg.get("scale", 1.0), y * cfg.get("scale", 1.0)) for x, y in cfg["points"]]

@@ -121,6 +121,7 @@ class PerceptionConfig:
     inside_min: float = 0.6          # share of the line's near part with road on both sides
     # Drivable map for the planner.
     car_half_width_m: float = 0.025
+    room_turn: bool = True           # measure turning from the room above the horizon (car_model.RoomTurn)
     # Checkered start line: squares of plain black / white (no color), side 1-5 cm,
     # at least 3 of them close together. Counts as road.
     start_chroma_max: float = 25.0      # |a, b| distance from grey (Lab, 0-255 scale)
@@ -158,6 +159,7 @@ class TrackState:
     road_visible: bool
     road_conf: float
     center_line: bool = True         # the course has a dashed center line (False: border mode)
+    room_turn: float | None = None   # the car's turn since the last frame, seen in the room (rad, + = right)
     start_line: bool = False         # a checkered start line is seen ahead
     start_conf: float = 0.0
     start_dist_m: float = float("nan")   # how far ahead (Y) its nearest part is
@@ -237,6 +239,8 @@ class Perception:
     def __init__(self, config: PerceptionConfig | None = None):
         self.cfg = c = config or PerceptionConfig()
         self.cam = CameraModel(c.camera)
+        from .car_model import RoomTurn
+        self.room = RoomTurn(self.cam) if c.room_turn else None
         # BEV grid: row 0 = farthest, last row = nearest; column 0 = leftmost.
         self.xs = np.arange(c.bev_x_m[0], c.bev_x_m[1], c.bev_res_m)
         self.ys = np.arange(c.bev_y_m[1], c.bev_y_m[0], -c.bev_res_m)
@@ -262,6 +266,8 @@ class Perception:
         self.reset()
 
     def reset(self):
+        if getattr(self, "room", None) is not None:
+            self.room.reset()
         self.model: RoadModel | None = None
         self._calib_hits: list = []
         self._poly = None            # smoothed line, always 4 coefficients (degree <= 3)
@@ -840,6 +846,7 @@ class Perception:
         c = self.cfg
         if frame.shape[1] != c.camera.width or frame.shape[0] != c.camera.height:
             frame = cv2.resize(frame, (c.camera.width, c.camera.height), interpolation=cv2.INTER_AREA)
+        room_turn = self.room.update(frame) if self.room is not None else None
         bev = cv2.remap(frame, self.map_u, self.map_v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         lab8 = cv2.cvtColor(bev, cv2.COLOR_BGR2LAB)
         L = np.ascontiguousarray(lab8[..., 0])
@@ -1012,7 +1019,7 @@ class Perception:
             line_conf=float(conf), line_source=source,
             left_edge_poly=lp, right_edge_poly=rp, left_conf=lc, right_conf=rc,
             road_visible=road_frac > 0.3 and (self._no_dash < c.recalib_after or self.border_mode),
-            road_conf=road_frac, center_line=not self.border_mode,
+            road_conf=road_frac, center_line=not self.border_mode, room_turn=room_turn,
             dashes=dash_pts, y_max_m=y_max,
             start_line=n_sq >= c.start_min_squares, start_conf=float(min(1.0, n_sq / 6)), start_dist_m=start_y,
             debug={"bev": bev, "road": road, "dash_mask": dash_mask, "boundary": boundary, "start_mask": start_mask,

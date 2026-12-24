@@ -69,9 +69,10 @@ def road_borders(state: TrackState, half_width_m: float = 0.025, y_range=(0.07, 
     return out[-1], out[1]
 
 
-def draw_borders(out: np.ndarray, state: TrackState, cam: CameraModel, thickness: int) -> np.ndarray:
+def draw_borders(out: np.ndarray, state: TrackState, cam: CameraModel, thickness: int,
+                 half_width_m: float = 0.025) -> np.ndarray:
     sx, sy = out.shape[1] / cam.p.width, out.shape[0] / cam.p.height
-    for side in road_borders(state):
+    for side in road_borders(state, half_width_m):
         for run in side:
             if len(run) < 3:                                     # a single row is not a border
                 continue
@@ -84,7 +85,8 @@ def draw_borders(out: np.ndarray, state: TrackState, cam: CameraModel, thickness
 
 def draw_overlay(frame: np.ndarray, state: TrackState, cam: CameraModel, wheel: float, speed: float,
                  drive_state: str | None = None, debug: bool = True,
-                 racing_line: np.ndarray | None = None, borders: bool = True) -> np.ndarray:
+                 racing_line: np.ndarray | None = None, borders: bool = True,
+                 half_width_m: float = 0.025) -> np.ndarray:
     """Return a copy of `frame` with the overlay drawn on it.
     racing_line (optional, FR-O2): the planned line (X, Y in m), drawn thin in magenta.
     borders: the road borders the car sees, in red."""
@@ -92,7 +94,7 @@ def draw_overlay(frame: np.ndarray, state: TrackState, cam: CameraModel, wheel: 
     k = h / 360.0                                     # scale everything with the frame height
     out = frame.copy()
     if borders:
-        out = draw_borders(out, state, cam, max(2, int(round(3 * k))))
+        out = draw_borders(out, state, cam, max(2, int(round(3 * k))), half_width_m)
     out = draw_line_overlay(out, state, cam, thickness=max(2, int(round(5 * k))))
     if racing_line is not None and len(racing_line) >= 2:
         u, v, vis = cam.ground_to_image(racing_line[:, 0], racing_line[:, 1])

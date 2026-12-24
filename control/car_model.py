@@ -92,6 +92,57 @@ class EgoMotion:
         return Motion(ds=float(c[1]), dtheta=turn, ok=True)
 
 
+class RoomTurn:
+    """How much the car turned between frames, from the room above the horizon.
+
+    Far things shift only sideways in the picture when the car turns (driving forward
+    hardly moves them), so their bearing change is the turn: a gyroscope from the camera.
+    On the real board the floor alone showed ~20% too little turning (lamp reflections and
+    blur on the floor), so the car would be learned turning weaker than it does."""
+
+    def __init__(self, camera, min_points: int = 10, agree_rad: float = 0.012, min_agree: float = 0.35,
+                 margin_px: int = 8):
+        self.cam = camera                                   # control.camera_model.CameraModel
+        p = camera.p
+        horizon = camera.cy + camera.fx * np.tan(np.radians(-p.pitch_deg))   # row of the horizon
+        self.rows = int(horizon) - margin_px
+        self.min_points, self.agree_rad, self.min_agree = min_points, agree_rad, min_agree
+        self._prev = None
+
+    def reset(self):
+        self._prev = None
+
+    def bearing(self, pts: np.ndarray) -> np.ndarray:
+        """Pixels -> horizontal direction from the camera (rad, + = right), lens corrected."""
+        cam, p = self.cam, self.cam.p
+        xd, yd = (pts[:, 0] - cam.cx) / cam.fx, (pts[:, 1] - cam.cy) / cam.fx
+        k = 1 + p.k1 * (xd ** 2 + yd ** 2)                  # distorted -> undistorted
+        xu, yu = xd * k, yd * k
+        pitch = np.radians(p.pitch_deg)
+        return np.arctan2(xu, np.cos(pitch) - yu * np.sin(pitch))
+
+    def update(self, frame: np.ndarray) -> float | None:
+        """Turn since the last frame (rad, + = right), or None when the room does not say."""
+        if self.rows < 40:
+            return None
+        gray = cv2.cvtColor(frame[: self.rows], cv2.COLOR_BGR2GRAY)
+        prev, self._prev = self._prev, gray
+        if prev is None:
+            return None
+        p0 = cv2.goodFeaturesToTrack(prev, maxCorners=120, qualityLevel=0.01, minDistance=10)
+        if p0 is None or len(p0) < self.min_points:
+            return None
+        p1, ok, err = cv2.calcOpticalFlowPyrLK(prev, gray, p0, None, winSize=(31, 31), maxLevel=4)
+        good = (ok.ravel() == 1) & (err.ravel() < 25)
+        if good.sum() < self.min_points:
+            return None
+        turn = self.bearing(p0[good].reshape(-1, 2)) - self.bearing(p1[good].reshape(-1, 2))
+        agree = np.abs(turn - np.median(turn)) < self.agree_rad      # people walking by disagree
+        if agree.sum() < self.min_points or agree.mean() < self.min_agree:
+            return None
+        return float(turn[agree].mean())
+
+
 @dataclass
 class CarProfile:
     """What we know about the car. Starts from estimates, then learned."""
@@ -152,10 +203,22 @@ class CarLearner:
         self.cmd: list[tuple[float, float]] = []      # (wheel, speed) per frame
         self.mot: list[Motion] = []
         self._k = 0
+        self._turns: list[tuple[float, float]] = []   # recent (room, floor) turn sizes
         self.version = 0                              # +1 every time the profile changes
 
-    def update(self, bev, valid, grid, wheel: float, speed: float):
-        self.mot.append(self.ego.update(bev, valid, grid))
+    def update(self, bev, valid, grid, wheel: float, speed: float, room_turn: float | None = None):
+        """room_turn: the turn seen in the room (RoomTurn). Used instead of the floor's while
+        the two agree plausibly over the last turns: the room the same or up to 2x more (the
+        floor reads too little on a shiny board). A room that does not turn with the car (a
+        flat backdrop, a wall right ahead) sees far less: then the floor is used."""
+        m = self.ego.update(bev, valid, grid)
+        if room_turn is not None and m.ok and abs(m.dtheta) > 0.01:
+            self._turns = (self._turns + [(abs(room_turn), abs(m.dtheta))])[-50:]
+        if room_turn is not None and m.ok and len(self._turns) >= 10:
+            r = np.array(self._turns)
+            if 0.9 <= r[:, 0].sum() / max(r[:, 1].sum(), 1e-9) <= 2.0:
+                m = Motion(m.ds, room_turn, True)
+        self.mot.append(m)
         self.cmd.append((float(wheel), float(speed)))
         self.cmd, self.mot = self.cmd[-self.n_hist:], self.mot[-self.n_hist:]
         self._k += 1

@@ -26,6 +26,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from control.car_model import CarProfile  # noqa: E402
 from control.controller import Controller, ControllerConfig  # noqa: E402
@@ -68,14 +69,35 @@ def draw_frame(frame, state, ctrl, perc):
     return draw_overlay(frame, ctrl.used_state or state, perc.cam, ctrl.wheel, ctrl.speed, ctrl.state)
 
 
+def real_car_sim():
+    """The simulator set up as the real car (sizes, camera and turning as measured), and the
+    driving code set up exactly as tools/race_car.py sets it for the real car."""
+    from sim.vehicle import VehicleParams
+    import race_car as rc
+    camera = CameraParams(height_m=rc.CAM_HEIGHT_M, forward_m=rc.CAMERA_FORWARD_M, **rc.REAL_CAMERA)
+    vehicle = VehicleParams(wheelbase_m=rc.WHEELBASE_M, max_steer_deg=21.8, max_steer_left_deg=11.3,
+                            max_speed_mps=1.0, latency_s=0.25)        # radius 10 cm right, 20 cm left
+    driver = rc.Driver(100.0, rc.CAM_HEIGHT_M, None, camera=rc.REAL_CAMERA, min_move=rc.MIN_MOVE,
+                       start_car=rc.MEASURED_CAR, size=dict(wheelbase_m=rc.WHEELBASE_M,
+                                                            camera_forward_m=rc.CAMERA_FORWARD_M,
+                                                            half_width_m=rc.HALF_WIDTH_M))
+    return camera, vehicle, driver
+
+
 def race(track_name, style, seed, seconds, headless, record=None, verbose=True, oracle=False, vehicle=None,
-         car_profile=None, effects=None):
+         car_profile=None, effects=None, real_car=False):
     track = make_track(track_name, style, seed=seed)
-    sim = Simulator(track, CameraParams(), vehicle=vehicle, effects=effects, seed=seed)
+    camera, min_move = CameraParams(), 0.0
+    if real_car:
+        camera, real_vehicle, driver = real_car_sim()
+        vehicle = vehicle or real_vehicle
+        perc, ctrl, min_move = driver.perc, driver.ctrl, driver.min_move
+    sim = Simulator(track, camera, vehicle=vehicle, effects=effects, seed=seed)
     car = SimCar(sim, realtime=not headless)
-    cfg = ControllerConfig()
-    # The car learned in earlier races (race to race), refined in this one and saved again.
-    perc, ctrl = Perception(), Controller(cfg, car=CarProfile.load(car_profile) if car_profile else None)
+    if not real_car:
+        cfg = ControllerConfig()
+        # The car learned in earlier races (race to race), refined in this one and saved again.
+        perc, ctrl = Perception(), Controller(cfg, car=CarProfile.load(car_profile) if car_profile else None)
     fps = 1.0 / sim.dt
 
     writers, csv_file, csv_w = {}, None, None
@@ -96,6 +118,8 @@ def race(track_name, style, seed, seconds, headless, record=None, verbose=True, 
             t0 = time.perf_counter()
             st = oracle_state(sim) if oracle else perc.process(frame)
             wheel, speed = ctrl.step(st)
+            if 0 < speed < min_move:
+                speed = min_move                     # the real car's slowest move
             loop_ms.append(1000 * (time.perf_counter() - t0))
             states[ctrl.state] = states.get(ctrl.state, 0) + 1
             if writers or not headless:

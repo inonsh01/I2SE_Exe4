@@ -213,7 +213,7 @@ class Controller:
         wheel, speed = self._step(st, racing)
         # Learn the car from how the floor moved, paired with the commands sent.
         if self.learner is not None and racing and st.bev_grid is not None and "bev" in st.debug:
-            self.learner.update(st.debug["bev"], st.bev_valid, st.bev_grid, wheel, speed)
+            self.learner.update(st.debug["bev"], st.bev_valid, st.bev_grid, wheel, speed, room_turn=st.room_turn)
             if self.learner.version != self._car_version:
                 self._car_version = self.learner.version
                 self.apply_car(self.learner.profile)

@@ -55,6 +55,10 @@ QUICK_TRACKS = [("oval_s", "white_board", 0), ("snake", "dark_mat", 0)] + [("ran
 COURSES_TUNE = [("random", "course", s) for s in range(100, 116)]
 COURSES_HOLDOUT = [("random", "course", s) for s in range(500, 516)]
 COURSES_QUICK = COURSES_TUNE[:8]
+# The pink board as measured, both directions, in a few looks (one more test, never the only one).
+BOARD = [("board", st, 0) for st in ("dark_mat", "white_board")] + \
+        [("board_rev", st, 0) for st in ("dark_mat", "white_board")] + \
+        [("board", "course", 7), ("board_rev", "course", 7)]
 
 VIDEO_DIR = os.path.join(ROOT, "data", "videos")
 TRACK_VIDEOS = ["4.mp4", "5.mp4", "6.mp4", "7.mp4", "8.mp4",
@@ -68,9 +72,10 @@ REALISM = dict(glare_spots=25, shadows=8, shadow_depth=0.2, shake_px=2.0, shake_
 
 
 def _race(job):
-    (track, style, seed), seconds, vehicle, effects = job
-    r = race(track, style, seed, seconds, headless=True, verbose=False, vehicle=VehicleParams(**vehicle),
-             effects=EffectParams(**effects))
+    (track, style, seed), seconds, vehicle, effects, real_car = job
+    r = race(track, style, seed, seconds, headless=True, verbose=False,
+             vehicle=VehicleParams(**vehicle) if (vehicle or not real_car) else None,
+             effects=EffectParams(**effects), real_car=real_car)
     r["name"] = (f"course{seed}" if style == "course" else f"{track}{seed}") if track == "random" else track
     return r
 
@@ -139,12 +144,17 @@ def main():
     ap.add_argument("--save", default=None, help="write the results to this JSON file")
     ap.add_argument("--steer-left-deg", type=float, default=None,
                     help="car's sharpest turn to the LEFT (deg); the real car: about half the right's curvature")
+    ap.add_argument("--real-car", action="store_true",
+                    help="simulate the real car (measured size, camera, weak left) with race_car's settings")
+    ap.add_argument("--board", action="store_true", help="the pink board as measured (both directions)")
     ap.add_argument("--courses", action="store_true", help="random courses (tuning set) instead of the fixed tracks")
     ap.add_argument("--holdout", action="store_true", help="with --courses: the held-out set")
     ap.add_argument("--video", action="append", default=[], help="also this real track video (repeatable)")
     args = ap.parse_args()
 
-    if args.courses:
+    if args.board:
+        tracks = BOARD
+    elif args.courses:
         tracks = COURSES_HOLDOUT if args.holdout else (COURSES_QUICK if args.quick else COURSES_TUNE)
     else:
         tracks = QUICK_TRACKS if args.quick else TRACKS
@@ -163,7 +173,7 @@ def main():
             print(f"Simulator: {len(tracks)} tracks x {seconds:.0f} s"
                   + (f", car {vehicle}" if vehicle else ""), flush=True)
             effects = REALISM if args.realism else {}
-            out["sim"] = pool.map(_race, [(t, seconds, vehicle, effects) for t in tracks])
+            out["sim"] = pool.map(_race, [(t, seconds, vehicle, effects, args.real_car) for t in tracks])
             if args.courses:
                 print("Borders ...", flush=True)
                 out["borders"] = pool.map(_borders, tracks)

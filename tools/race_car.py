@@ -47,6 +47,7 @@ from control.camera_model import CameraModelParams  # noqa: E402
 from control.car_model import CarProfile  # noqa: E402
 from control.controller import Controller, ControllerConfig  # noqa: E402
 from control.overlay import draw_overlay  # noqa: E402
+from control.planner import PlannerConfig  # noqa: E402
 from control.perception import Perception, PerceptionConfig  # noqa: E402
 from control.start_point import StartPoint  # noqa: E402
 from tools.car_remote import MAX_SPEED as REMOTE_MAX, SPEED_STEP, START_SPEED, update as remote_keys  # noqa: E402
@@ -66,12 +67,18 @@ def should_drive(hold, g_held, started, stop, focused, video_ok, elapsed, second
 # The real car's camera, measured (docs/calibration.md): 3 cm high, looking 2-3 degrees up.
 # This low, a degree of tilt moves the floor 30 cm ahead by several centimeters.
 REAL_CAMERA = dict(hfov_deg=96.5, pitch_deg=-2.5, k1=0.22)
+# The real car's size (measured): wheelbase 4.0 cm, camera 3.5 cm ahead of the back axle
+# and 3.1 cm up, 3.2 cm wide -> half width 1.6 cm, kept 2.0 cm from the borders.
+WHEELBASE_M, CAMERA_FORWARD_M, CAM_HEIGHT_M, HALF_WIDTH_M = 0.040, 0.035, 0.031, 0.020
 MIN_MOVE = 22.0        # the real car hardly moves below ~20% (measured): slower means stopped
-# A new car (no --car-profile file yet) starts from the measured car, then learns: radius
-# 10 cm right at Wheel 100%, 20 cm left at Wheel 0% (with LEFT_REACH), 40-50% Speed ~
-# 0.42-0.51 m/s, command -> motion ~0.24 s (docs/calibration.md).
-MEASURED_CAR = CarProfile(mps_per_pct=0.0105, curv_per_pct=1 / 0.10 / 50, curv_per_pct_left=1 / 0.20 / 50,
-                          latency_s=0.25)
+# A new car (no --car-profile file yet) starts from the measured car, then learns
+# (docs/calibration.md; fitted to the first self-driving runs on the board): radius 10.2 cm
+# right at Wheel 100%, 18 cm left at Wheel 0% (strong left command), drifts right at Wheel
+# 50% (0.7 1/m: straight is ~Wheel 46.4%), 30-50% Speed ~ 0.30-0.51 m/s, command -> the
+# steering acts 0.18 s + 0.05 s. samples: what one run learns is blended in, never replaces it.
+_CURV_RIGHT = 1 / 0.102 / 50
+MEASURED_CAR = CarProfile(mps_per_pct=0.0102, curv_per_pct=_CURV_RIGHT, curv_per_pct_left=1 / 0.18 / 50,
+                          steer_trim=-0.7 / _CURV_RIGHT, latency_s=0.23, samples=150)
 
 
 LEFT_REACH = 0x7F      # steering byte range to the left: the most the car takes (measured: left
@@ -89,11 +96,21 @@ def to_car_wheel(wheel: float) -> float:
 class Driver:
     """Perception + controller for one frame at a time; the same code drives the sim in the tests."""
 
-    def __init__(self, max_speed, cam_height, car_profile=None, camera=None, min_move=0.0, start_car=None):
+    def __init__(self, max_speed, cam_height, car_profile=None, camera=None, min_move=0.0, start_car=None,
+                 size=None):
+        """size (the real car): dict(wheelbase_m, camera_forward_m, half_width_m); None = the
+        simulator's car."""
         self.max_speed, self.min_move = max_speed, min_move
-        self.perc = Perception(PerceptionConfig(camera=CameraModelParams(height_m=cam_height, **(camera or {}))))
+        size = size or {}
+        half = size.get("half_width_m", PerceptionConfig.car_half_width_m)
+        self.half_width_m = half
+        self.perc = Perception(PerceptionConfig(camera=CameraModelParams(height_m=cam_height, **(camera or {})),
+                                                car_half_width_m=half))
         profile = CarProfile.load(car_profile) if car_profile and os.path.exists(car_profile) else start_car
-        self.ctrl = Controller(ControllerConfig(speed_max=max_speed), car=profile)
+        cc = ControllerConfig(speed_max=max_speed)
+        if size:
+            cc.wheelbase_m, cc.camera_forward_m = size["wheelbase_m"], size["camera_forward_m"]
+        self.ctrl = Controller(cc, PlannerConfig(car_half_width_m=half), car=profile)
         self.start = StartPoint()
         self.crossings: list[float] = []   # times the car was at the start point (the first = the start)
         self.how: list[str] = []           # how each lap ended: "view" or "turn"
@@ -136,7 +153,8 @@ class Driver:
         return wheel, speed, st
 
     def overlay(self, frame, st, wheel, speed):
-        return draw_overlay(frame, self.ctrl.used_state or st, self.perc.cam, wheel, speed, self.ctrl.state)
+        return draw_overlay(frame, self.ctrl.used_state or st, self.perc.cam, wheel, speed, self.ctrl.state,
+                            half_width_m=self.half_width_m)
 
 
 def text(img, s, org, scale, color):
@@ -149,7 +167,7 @@ def main():
     ap.add_argument("--max-speed", type=float, default=30.0, help="Speed %% cap (default 30)")
     ap.add_argument("--seconds", type=float, default=60.0, help="race length, from the first start")
     ap.add_argument("--no-hold", action="store_true", help="G starts the run; no need to keep holding it")
-    ap.add_argument("--cam-height", type=float, default=0.03, help="camera lens above the floor, meters")
+    ap.add_argument("--cam-height", type=float, default=CAM_HEIGHT_M, help="camera lens above the floor, meters")
     ap.add_argument("--car-profile", default=None, help="learned car (JSON): loaded at the start, saved at the end")
     ap.add_argument("--dry-run", action="store_true", help="send to this computer, not to the car")
     ap.add_argument("--source", default=RTSP_URL, help="video URL or file")
@@ -159,7 +177,8 @@ def main():
     hold = not args.no_hold
 
     driver = Driver(args.max_speed, args.cam_height, args.car_profile, camera=REAL_CAMERA, min_move=MIN_MOVE,
-                    start_car=MEASURED_CAR)
+                    start_car=MEASURED_CAR, size=dict(wheelbase_m=WHEELBASE_M, camera_forward_m=CAMERA_FORWARD_M,
+                                                      half_width_m=HALF_WIDTH_M))
 
     out_dir = os.path.join(args.out, time.strftime("race_car_%Y%m%d_%H%M%S"))
     os.makedirs(out_dir)
