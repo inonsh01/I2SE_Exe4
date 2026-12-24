@@ -1,4 +1,4 @@
-"""The simulated real car must drive like docs/calibration.md: by hand, and the first run by itself."""
+"""The simulated real car must drive like docs/calibration.md: by hand, and driving by itself."""
 import numpy as np
 import pytest
 
@@ -17,7 +17,7 @@ def drive(wheel, speed, seconds, then_stop=2.0):
     return car, np.array(poses)
 
 
-@pytest.mark.parametrize("wheel, radius_cm, side", [(0, 18.0, -1), (100, 10.2, 1)])
+@pytest.mark.parametrize("wheel, radius_cm, side", [(0, 20.0, -1), (100, 12.0, 1)])
 def test_turning_radius(wheel, radius_cm, side):
     _, poses = drive(wheel, 25, 5, then_stop=0)
     late = poses[50:]                                   # after the steering has settled
@@ -27,7 +27,7 @@ def test_turning_radius(wheel, radius_cm, side):
     assert path / abs(turned) * 100 == pytest.approx(radius_cm, rel=0.03)
 
 
-@pytest.mark.parametrize("speed, distance_cm", [(25, 23.0), (30, 30.0), (40, 42.0), (50, 51.0)])
+@pytest.mark.parametrize("speed, distance_cm", [(25, 23.5), (30, 30.5), (40, 42.0), (50, 51.0)])
 def test_distance_in_one_second(speed, distance_cm):
     _, poses = drive(50, speed, 1)
     assert np.hypot(*poses[-1, :2]) * 100 == pytest.approx(distance_cm, rel=0.05)

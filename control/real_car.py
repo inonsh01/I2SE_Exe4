@@ -11,19 +11,20 @@ CAMERA_HFOV_DEG = 97.0
 CAMERA_PITCH_DEG = -2.5           # negative = looking slightly up
 CAMERA_K1 = 0.22
 
-# Steering: the car turns much sharper to the right, and drifts right at Wheel 50%.
-RADIUS_LEFT_M = 0.180             # Wheel 0%, with the stronger command: 20 cm by hand, ~15-18 while driving
-RADIUS_RIGHT_M = 0.102            # Wheel 100%
+# Steering while driving on the board: Wheel % -> curvature (1/m, + = right). From seven drives, three of
+# them filmed from above. Full right is a 12 cm radius (10 cm in the slow half circles by hand), full left 20 cm;
+# below Wheel ~15% it does not turn any sharper.
+STEER_PCT = (0, 15, 30, 50, 75, 100)
+STEER_CURVATURE = (-5.0, -4.9, -1.9, 0.8, 4.4, 8.3)
 STEER_REACH_LEFT, STEER_REACH_RIGHT = 96, 64   # steering command strength (car/commands.py)
-STRAIGHT_CURVATURE = 0.7          # 1/m to the right at Wheel 50% (measured 0.4-1.4)
 
 # Speed % -> m/s. Not proportional: the car hardly moves below ~20%.
 SPEED_PCT = (0, 12, 20, 25, 30, 40, 50, 100)
-SPEED_MPS = (0, 0.015, 0.035, 0.23, 0.30, 0.42, 0.51, 0.83)   # 25, 30%: from driving; 100%: from the box
+SPEED_MPS = (0, 0.015, 0.035, 0.235, 0.305, 0.42, 0.51, 0.83)   # 25, 30%: filmed from above; 100%: from the box
 
-# Fitted to the first real run (0.24 s by eye was this delay and lag together).
-DELAY_S = 0.18                    # command -> the wheels start to turn, as seen in our video
-STEER_LAG_S = 0.05                # how slowly the steering follows
+# Fitted to the real drives.
+DELAY_S = 0.20                    # command -> the wheels start to turn, as seen in our video
+STEER_LAG_S = 0.04                # how slowly the steering follows
 
 
 def make_perception():

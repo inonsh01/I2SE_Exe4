@@ -30,16 +30,16 @@ around it, so the drivable-road map covers the whole view.
 
 ## The real car's driver, in the simulator (2026-12-24)
 
-Simulated car with the measured size, camera, steering, speed and delay. Speed 25-28%.
+These runs used a car with a 10 cm radius to the right and 18 cm to the left. Speed 25-28%.
 
 | Board | Runs | Result |
 |---|---|---|
 | Pink board, first lap (16 s) | 12 noise conditions | 12 without leaving the road |
-| 6 random boards the car can physically drive (24 s) | 1 each | 6 without leaving the road, body at least 0.9 cm from the edges |
+| 6 random boards (24 s) | 1 each | 6 without leaving the road, body at least 0.9 cm from the edges |
 
-An off-track counts the middle of the car. The weak spot is the pink board's sharp left bend (about
-1.6 m into the lap). With a simulated car that differs from its numbers (10 s, 2 runs each):
-as measured - no exits; 15% faster - 1 exit; 8% less steering or 0.05 s later - 1 exit in each run.
+**The real car turns wider** (12 / 20 cm, filmed from above, see docs/calibration.md). With those numbers the pink
+board does not work: 2 of 4 runs of 9 s stayed on the road (one of those never started), and the body goes over the
+lines. The real car left the road in every drive so far. It needs sharper steering, not only a better driver.
 
 ## 2. Simulator benchmark
 

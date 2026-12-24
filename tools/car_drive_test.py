@@ -6,6 +6,7 @@ You type in the distance you measured; how much the car turned is computed from 
   python tools/car_drive_test.py --dry-run     # try the steps without the car
   python tools/car_drive_test.py               # the real car (join its WiFi first)
   python tools/car_drive_test.py --left        # only left turns, normal and stronger steering
+  python tools/car_drive_test.py --right       # the same to the right
 """
 import argparse
 import csv
@@ -128,13 +129,15 @@ def turn_runs(run, speed):
             add_radius(r)
 
 
-def left_runs(run, car):
-    """Left half circles: twice with the normal steering limit, then two stronger ones."""
-    for number, reach in enumerate((0x40, 0x40, 0x60, 0x7F), 1):
-        print(f"\nLEFT {number} of 4, steering strength {reach} (normal is 64). Mark where the rear wheels stand.")
-        print("Press Enter again when the car faces backwards, or if the steering buzzes or grinds.")
+def strength_runs(run, car, side):
+    """Half circles to one side: normal steering strength, then stronger; last one slower."""
+    wheel = 0 if side == "left" else 100
+    for number, (reach, speed) in enumerate(((64, 25), (96, 25), (127, 25), (127, 22)), 1):
+        print(f"\n{side.upper()} {number} of 4: steering strength {reach} (64 = normal), Speed {speed}%.")
+        print("Mark where the rear wheels stand. Press Enter again when the car faces backwards,")
+        print("or at once if the steering buzzes or grinds.")
         car.steer_reach = reach
-        r = run(f"left_{number}", 0, 25, 8)
+        r = run(f"{side}_{number}", wheel, speed, 8)
         r["steer_reach"] = reach
         r["distance_cm"] = ask_number("How many cm from the mark to the rear wheels now?")
         add_radius(r)
@@ -143,7 +146,8 @@ def left_runs(run, car):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="a course video and no car")
-    ap.add_argument("--left", action="store_true", help="only the left turns")
+    ap.add_argument("--left", action="store_true", help="only left turns, normal and stronger steering")
+    ap.add_argument("--right", action="store_true", help="only right turns, normal and stronger steering")
     args = ap.parse_args()
     address = ("127.0.0.1", CAR_ADDRESS[1]) if args.dry_run else CAR_ADDRESS
     source = str(ROOT / "data/videos/5.mp4") if args.dry_run else RTSP_URL
@@ -168,8 +172,8 @@ def main():
                 print("No video from the car. Is the computer on its WiFi?")
                 return
             time.sleep(0.1)
-        if args.left:
-            left_runs(run, car)
+        if args.left or args.right:
+            strength_runs(run, car, "left" if args.left else "right")
             return
         pace = straight_runs(run)
         if pace is None:

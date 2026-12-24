@@ -22,8 +22,7 @@ from .background_turn import BackgroundTurn
 from .car_model import EgoMotion
 from .perception import TrackState
 
-WHEEL_PCT = (0.0, 50.0, 100.0)
-CURVATURE = (-1 / car.RADIUS_LEFT_M, car.STRAIGHT_CURVATURE, 1 / car.RADIUS_RIGHT_M)
+WHEEL_PCT, CURVATURE = car.STEER_PCT, car.STEER_CURVATURE
 
 
 @dataclass
@@ -329,7 +328,7 @@ class EdgeDriver:
         first = arc
         for i in range(c.arcs):
             count = c.arc_choices * (2 if i == 0 else 1)
-            choices = np.linspace(CURVATURE[0] * 0.97, CURVATURE[2] * 0.97, count, dtype=f32)
+            choices = np.linspace(CURVATURE[0] * 0.97, CURVATURE[-1] * 0.97, count, dtype=f32)
             parent, new = np.repeat(np.arange(len(X)), len(choices)), np.tile(choices, len(X))
             change = c.steer_change_cost if i == 0 else c.bend_change_cost
             cost = cost[parent] + change * (new - arc[parent]) ** 2

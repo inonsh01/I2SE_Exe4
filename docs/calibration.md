@@ -104,6 +104,33 @@ Recordings `car_race_20261224_152432` and `_152516`; both left the road at the f
 - The simulator did not leave the road with the old camera height and floor turning, so it does not explain the
   exits; the missing outer edge is the likely cause, from the recordings. Only a new drive can confirm it.
 
+### Filmed from above (2026-12-24)
+
+Three drives (`car_race_20261224_155618`, `_155629`, `_155653`) were also filmed from above. The board (70 x 100 cm)
+gives the scale, so this is the car's true path. It is matched to the commands by the car's heading, which agrees
+with the turning seen in the room to 2-5°.
+
+| What | Value | Before |
+|---|---|---|
+| Radius at full right, Speed 25% | 12-13.5 cm | 10.2 cm (slow half circles by hand) |
+| Speed at 25 / 28% | 24 / 28 cm/s | 23 / 27 cm/s |
+| Command -> turning | 0.20 s, then 0.04 s | 0.18 + 0.05 s |
+| Road width | ~12 cm | 12 cm |
+
+All seven drives together give the steering curve in `control/real_car.py`; below Wheel ~15% it turns no sharper.
+
+**The car as it is cannot stay inside the lines of the pink board.** Farthest from the middle of the road on the best
+possible lap (computed; at 4.3 cm the body touches the line, 6 cm is the line itself):
+
+| Radius right | left 16 cm | left 20 cm |
+|---|---|---|
+| 10 cm | 1.8 cm | 2.7 cm |
+| 11 cm | 2.5 cm | 3.4 cm |
+| **12 cm (now)** | 3.5 cm | **4.6 cm** |
+| 13 cm | 4.7 cm | 7.7 cm |
+
+Next: measure stronger steering to the right (`tools/car_drive_test.py --right`); it helped to the left.
+
 ## Pink board (measured by another team)
 
 70 x 100 cm, road 12 cm wide, one lap in the middle of the road 310 cm, one dash + gap

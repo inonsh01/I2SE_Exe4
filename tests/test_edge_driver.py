@@ -1,6 +1,7 @@
 """The real car's driver: stays on the road, waits when it does not know it, stops when it is lost."""
 import numpy as np
 
+from control import edge_driver, real_car
 from control.background_turn import BackgroundTurn
 from control.edge_driver import CURVATURE, EdgeDriver
 from control.perception import TrackState
@@ -43,7 +44,7 @@ def test_predicts_the_car():
         t = info["t"]
         errors.append(abs(k - np.tan(sim.car.delta) / 0.04))
     assert abs(v - info["speed_mps"]) < 0.01
-    assert np.mean(errors) < 0.05 * (CURVATURE[2] - CURVATURE[0])
+    assert np.mean(errors) < 0.05 * (CURVATURE[-1] - CURVATURE[0])
 
 
 def test_sees_its_turning_in_the_room():
@@ -86,8 +87,12 @@ def test_sees_a_pale_road_edge():
     assert not edges[95:110].any()
 
 
-def test_drives_through_the_tight_bends():
-    """A whole lap, one fixed noise. More of them: docs/testing.md."""
+def test_drives_through_the_tight_bends(monkeypatch):
+    """A whole lap, one fixed noise, with a car that fits the pink board: 10 cm radius right, 18 cm left.
+    The real one (12 / 20 cm) cannot stay inside the lines there, see docs/calibration.md."""
+    curvature = (-1 / 0.18, -1 / 0.18, -2.1, 0.8, 5.2, 1 / 0.102)
+    monkeypatch.setattr(real_car, "STEER_CURVATURE", curvature)
+    monkeypatch.setattr(edge_driver, "CURVATURE", curvature)
     sim = Simulator(make_track("pink_board", "pink_board"), real_camera(), vehicle=real_vehicle(), seed=7)
     perception, driver = make_perception(), EdgeDriver()
     frame, info = sim.reset()
