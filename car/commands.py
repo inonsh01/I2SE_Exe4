@@ -9,18 +9,18 @@ import time
 
 CAR_ADDRESS = ("172.16.11.1", 23458)           # from the course starter code
 PACKET = bytes.fromhex("ca 47 d5 00 00 00 00 00 66 80 80 80 00 00 80 99")
-STEER_LEFT, STEER_RIGHT = 0x40, 0xC0           # full lock; 0x80 = straight
+STEER_CENTER, STEER_REACH = 0x80, 0x40         # Wheel 0% / 100% = center -/+ reach (starter code's limits)
 THROTTLE_STOP, THROTTLE_MAX = 0x80, 0xFF       # starter code's gentle forward 0x8A = Speed 8%
 STOP = (50.0, 0.0)
 
 
-def build_packet(wheel: float, speed: float) -> bytes:
+def build_packet(wheel: float, speed: float, reach: int = STEER_REACH) -> bytes:
     """Wheel % and Speed % -> the car's 16 bytes. Anything that is not a number means stop."""
     if not (math.isfinite(wheel) and math.isfinite(speed)):
         wheel, speed = STOP
     wheel, speed = min(max(wheel, 0.0), 100.0), min(max(speed, 0.0), 100.0)
     packet = bytearray(PACKET)
-    packet[9] = round(STEER_LEFT + wheel / 100 * (STEER_RIGHT - STEER_LEFT))
+    packet[9] = round(STEER_CENTER + (wheel - 50) / 50 * min(reach, 0x7F))
     packet[10] = round(THROTTLE_STOP + speed / 100 * (THROTTLE_MAX - THROTTLE_STOP))
     packet[14] = packet[9] ^ packet[10] ^ packet[11]
     return bytes(packet)
@@ -31,6 +31,7 @@ class CarCommands:
 
     def __init__(self, address: tuple[str, int] = CAR_ADDRESS, timeout_s: float = 0.5):
         self.address, self.timeout_s = address, timeout_s
+        self.steer_reach = STEER_REACH         # larger = stronger steering, if the car can do it
         self._command = (*STOP, time.monotonic())
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._done = threading.Event()
@@ -60,6 +61,6 @@ class CarCommands:
 
     def _transmit(self, wheel: float, speed: float):
         try:
-            self._sock.sendto(build_packet(wheel, speed), self.address)
+            self._sock.sendto(build_packet(wheel, speed, self.steer_reach), self.address)
         except OSError:                        # WiFi is down: keep trying
             pass
