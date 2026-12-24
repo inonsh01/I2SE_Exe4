@@ -27,8 +27,8 @@ class VehicleParams:
     steer_tau_s: float = 0.08      # steering servo response time constant
     latency_s: float = 0.10        # command -> car reacts (WiFi + car electronics)
     steer_trim: float = 0.0        # Wheel % offset if the real car does not drive straight at 50%
-    # A car that turns differently to each side: front wheel angle at Wheel 0 / 50 / 100% (right = +).
-    steer_deg: tuple | None = None           # None = symmetric, max_steer_deg
+    # A car that turns differently to each side, as measured points: Wheel % -> front wheel angle (right = +).
+    steer_points: tuple | None = None        # ((Wheel %, ...), (degrees, ...)); None = symmetric, max_steer_deg
     # Speed % -> m/s as measured points; None = proportional up to max_speed_mps.
     speed_points: tuple | None = None        # ((Speed %, ...), (m/s, ...))
 
@@ -39,9 +39,8 @@ def real_vehicle() -> VehicleParams:
         return float(np.degrees(np.arctan(real_car.WHEELBASE_M * curvature)))
 
     return VehicleParams(
-        wheelbase_m=real_car.WHEELBASE_M, latency_s=real_car.DELAY_S,
-        steer_deg=(angle(-1 / real_car.RADIUS_LEFT_M), angle(real_car.STRAIGHT_CURVATURE),
-                   angle(1 / real_car.RADIUS_RIGHT_M)),
+        wheelbase_m=real_car.WHEELBASE_M, latency_s=real_car.DELAY_S, steer_tau_s=real_car.STEER_LAG_S,
+        steer_points=(real_car.STEER_PCT, tuple(angle(k) for k in real_car.STEER_CURVATURE)),
         speed_points=(real_car.SPEED_PCT, real_car.SPEED_MPS))
 
 
@@ -71,10 +70,10 @@ class Vehicle:
     def _targets(self, wheel: float, speed: float) -> tuple[float, float]:
         """Front wheel angle (rad) and speed (m/s) that a command leads to."""
         p = self.p
-        if p.steer_deg is None:
+        if p.steer_points is None:
             delta = np.radians(p.max_steer_deg) * ((wheel + p.steer_trim) - 50) / 50
         else:
-            delta = np.radians(np.interp(wheel, (0, 50, 100), p.steer_deg))
+            delta = np.radians(np.interp(wheel, *p.steer_points))
         if p.speed_points is None:
             return delta, p.max_speed_mps * speed / 100
         return delta, float(np.interp(speed, *p.speed_points))

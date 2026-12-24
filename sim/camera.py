@@ -32,13 +32,26 @@ class CameraParams:
     k1: float = 0.12             # radial (barrel) lens distortion; 0 = none
     max_dist_m: float = 4.0      # ground farther than this is not drawn
     supersample: int = 2         # render bigger, then shrink (less aliasing)
+    room: bool = False           # things around the track that move when the car turns (else: plain)
 
 
 def real_camera() -> CameraParams:
     """The real car's camera, as measured (docs/calibration.md)."""
     return CameraParams(hfov_deg=real_car.CAMERA_HFOV_DEG, height_m=real_car.CAMERA_HEIGHT_M,
                         pitch_deg=real_car.CAMERA_PITCH_DEG, forward_m=real_car.CAMERA_FORWARD_M,
-                        k1=real_car.CAMERA_K1)
+                        k1=real_car.CAMERA_K1, room=True)
+
+
+def _room_picture(width=2048, height=512) -> np.ndarray:
+    """All-around picture of a made-up room: doors, windows, furniture. Always the same."""
+    rng = np.random.default_rng(1)
+    room = np.full((height, width, 3), 190, np.uint8)
+    for _ in range(140):
+        x, y = int(rng.integers(0, width)), int(rng.integers(0, height))
+        w, h = (int(q) for q in rng.integers(12, 130, 2))
+        color = tuple(int(q) for q in rng.integers(40, 235, 3))
+        cv2.rectangle(room, (x, y), (min(x + w, width - 1), y + h), color, -1)
+    return room
 
 
 class Camera:
@@ -77,6 +90,13 @@ class Camera:
         self.ground_mask = (dist < p.max_dist_m).astype(np.float32)[..., None]
         self.horizon_row = self.cy - self.fx * np.tan(pitch)   # in final image pixels
 
+        self._room = None
+        if p.room:                                             # direction of every canvas pixel
+            self._room = _room_picture()
+            rh, rw = self._room.shape[:2]
+            up = np.arctan2(-dz_world, np.hypot(dx, fwd))
+            self._side_px = (np.arctan2(dx, fwd) * rw / (2 * np.pi)).astype(np.float32)
+            self._up_px = np.clip((1 - up / (np.pi / 3)) * rh, 0, rh - 1).astype(np.float32)
         self.sky = None
         if sky is not None:
             self.sky = cv2.resize(sky, (cw, ch))
@@ -102,9 +122,13 @@ class Camera:
         S = np.diag([1 / px_per_m, 1 / px_per_m, 1.0])
         return H @ S
 
-    def _sky_canvas(self, floor_color) -> np.ndarray:
+    def _sky_canvas(self, floor_color, theta) -> np.ndarray:
         if self.sky is not None:
             return self.sky
+        if self._room is not None:
+            width = self._room.shape[1]
+            column = (self._side_px + np.float32(theta * width / (2 * np.pi))) % width
+            return cv2.remap(self._room, column, self._up_px, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
         cw, ch = self.canvas_size
         top = np.array([200, 200, 205], np.float32)
         bottom = np.array(floor_color, np.float32) * 0.9
@@ -120,7 +144,7 @@ class Camera:
                                      borderMode=cv2.BORDER_CONSTANT,
                                      borderValue=tuple(int(c) for c in floor_color))
         canvas = (ground * self.ground_mask
-                  + self._sky_canvas(floor_color) * (1 - self.ground_mask)).astype(np.uint8)
+                  + self._sky_canvas(floor_color, theta) * (1 - self.ground_mask)).astype(np.uint8)
         frame = cv2.remap(canvas, self.map_x, self.map_y, cv2.INTER_LINEAR)
         if self.p.supersample > 1:
             frame = cv2.resize(frame, (self.p.width, self.p.height), interpolation=cv2.INTER_AREA)

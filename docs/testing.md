@@ -21,10 +21,26 @@ Quick check while working: `python tools/benchmark.py --quick` (6 tracks, 30 s, 
 | `test_track_memory.py` | Hand-made drive on a known track: the map needs two agreeing laps and puts the bend where it was driven; a false start line mid-lap is ignored; a bend that does not match the map -> not sure; grip rises after clean laps and drops where there was trouble. |
 | `test_webapp.py` | Web app: page and live video served; Start drives autonomously, the emergency stop works from any phone; only one phone controls; manual driving stops when the phone goes quiet; laps counted from the start line match the simulator. |
 | `test_track_memory.py` (racing line) | On a known bend: outside before, inside at the apex, outside after; never past the half width; straighter than the road. |
+| `test_edge_driver.py` | The real car's driver: waits until the road is known; stops when the road is gone; its idea of the car's motion matches the simulated car; drives through the pink board's tight bends. |
+| `test_car_race.py` | The race tool without a car: records video, overlay and CSV; SPACE stops the car with the very next command; full left uses the stronger steering command; the real car never drives without the window. |
 | `test_race.py` | A 30 s closed-loop race on the oval: at least one lap, no off-track. |
 
 Known gap (marked `xfail`): on the white-board style the road looks like the floor
 around it, so the drivable-road map covers the whole view.
+
+## The real car's driver, in the simulator (2026-12-24)
+
+These runs used a car with a 10 cm radius to the right and 18 cm to the left. Speed 25-28%.
+
+| Board | Runs | Result |
+|---|---|---|
+| Pink board, first lap (16 s) | 12 noise conditions | 12 without leaving the road |
+| 6 random boards (24 s) | 1 each | 6 without leaving the road, body at least 0.9 cm from the edges |
+
+**The real car turns wider** (12 / 20 cm, filmed from above, see docs/calibration.md). With those numbers the pink
+board does not work: 2 of 4 runs of 9 s stayed on the road (one of those never started), and the body goes over the
+lines. The real car has no clean lap yet: it leaves the pink board, and on a white board it drove two
+laps but went over the outer line in right bends. See [HANDOFF.md](HANDOFF.md).
 
 ## 2. Simulator benchmark
 

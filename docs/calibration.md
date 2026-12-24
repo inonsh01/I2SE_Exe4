@@ -52,7 +52,7 @@ them and the fit says 15.1 cm.
 
 | What | In the code | Measured | Another team, same car model |
 |---|---|---|---|
-| Camera height | 4.5 cm | 3.0 cm | 3.1-3.2 cm |
+| Camera height (3.3 cm is used, see the second drives below) | 4.5 cm | 3.0 cm | 3.1-3.2 cm |
 | Horizontal field of view (pinhole) | 100° | 95-98° | ~95° |
 | Tilt | 0° | 2-3° up | 2.4° up |
 | Lens distortion k1 | 0.12 | ~0.22 | - |
@@ -74,6 +74,69 @@ Driving, on a smooth floor (`tools/car_drive_test.py`):
 
 All turns were measured at Speed 25%; faster turns may be wider. The top speed was not
 measured (the box says 47-83 cm/s, depending on the speed mode).
+
+### From the first run by itself (2026-12-24)
+
+Recording `car_race_20261224_150628`: the turning seen in the background of the video, against the commands sent.
+
+| What | By hand | Fitted to the run | Used |
+|---|---|---|---|
+| Command -> the wheels start to turn (with the video delay) | 0.24 s until motion was seen | 0.18 s, then the steering follows in 0.05 s | 0.18 + 0.05 s |
+| Radius left / right | 20 / 10.2 cm | about 15 / 9 cm, if the speed is right | 18 / 10.2 cm |
+| Speed at 25 / 30% | 20 / 27 cm/s | up to 28 cm/s at 28% | 23 / 30 cm/s |
+
+The turn rate is speed x curvature, so the run alone cannot tell a faster car from a sharper one.
+The values used are in between; measure again when there are more runs.
+
+The dashes there look grey and striped (ceiling lamps shining on the paint): contrast 46-60, while the
+start of a drive needed 60. That is why the car waited. A row of 7 dashes is now enough at 42.
+
+### From the second drives (2026-12-24)
+
+Recordings `car_race_20261224_152432` and `_152516`; both left the road at the first U-turn.
+
+- **Turning seen from the floor is ~20% too small** at every turning speed (lamp reflections, blur). Turning seen
+  in the room above the horizon gives 166-185° on the half circles driven by hand, so the driver now uses that.
+- **Camera height 3.3 cm** instead of 3.0: with 3.0 the 12 cm road looked 10.8 cm wide. This rests on the road
+  width and board shape we were given; worth checking with a ruler.
+- Steering strength and delay: the numbers above still fit best, not changed.
+- **The outer edge of the bends was seen but not recognised** (too pale). It is now found as a long thin line.
+- The simulator did not leave the road with the old camera height and floor turning, so it does not explain the
+  exits; the missing outer edge is the likely cause, from the recordings. Only a new drive can confirm it.
+
+### Filmed from above (2026-12-24)
+
+Three drives (`car_race_20261224_155618`, `_155629`, `_155653`) were also filmed from above. The board (70 x 100 cm)
+gives the scale, so this is the car's true path. It is matched to the commands by the car's heading, which agrees
+with the turning seen in the room to 2-5°.
+
+| What | Value | Before |
+|---|---|---|
+| Radius at full right, Speed 25% | 12-13.5 cm | 10.2 cm (slow half circles by hand) |
+| Speed at 25 / 28% | 24 / 28 cm/s | 23 / 27 cm/s |
+| Command -> turning | 0.20 s, then 0.04 s | 0.18 + 0.05 s |
+| Road width | ~12 cm | 12 cm |
+
+All seven drives together give the steering curve in `control/real_car.py`; below Wheel ~15% it turns no sharper.
+
+**The car as it is barely fits the pink board, or does not.** The body passes the line by ~3 mm, which is within the
+measuring error. Farthest from the middle of the road on the best
+possible lap (computed; at 4.3 cm the body touches the line, 6 cm is the line itself):
+
+| Radius right | left 16 cm | left 20 cm |
+|---|---|---|
+| 10 cm | 1.8 cm | 2.7 cm |
+| 11 cm | 2.5 cm | 3.4 cm |
+| **12 cm (now)** | 3.5 cm | **4.6 cm** |
+| 13 cm | 4.7 cm | 7.7 cm |
+
+Next: measure stronger steering to the right (`tools/car_drive_test.py --right`); it helped to the left.
+
+### White board (2026-12-24)
+
+Recording `car_race_20261224_155852`, driven before the numbers above were put in: 36 s without being touched, two laps
+of about 13 s each (the same view of the room comes back). In right bends the car went over the outer line and came
+back (seen at 5, 13 and 26 s), so these are not clean laps.
 
 ## Pink board (measured by another team)
 
