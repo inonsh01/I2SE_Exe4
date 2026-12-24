@@ -19,7 +19,9 @@ import numpy as np
 @dataclass
 class VehicleParams:
     wheelbase_m: float = 0.065     # distance between front and rear axles
-    max_steer_deg: float = 30.0    # front wheel angle at Wheel 0% / 100%
+    max_steer_deg: float = 30.0    # front wheel angle at Wheel 100% (right)
+    max_steer_left_deg: float | None = None   # at Wheel 0% (left); None = as the right. The
+                                              # real car turns much wider to the left.
     max_speed_mps: float = 1.2     # speed at Speed 100%
     speed_tau_s: float = 0.25      # motor response time constant
     steer_tau_s: float = 0.08      # steering servo response time constant
@@ -57,7 +59,9 @@ class Vehicle:
                 _, w, s = self._queue.popleft()
                 self._active = (w, s)
             wheel, speed = self._active
-            delta_target = np.radians(self.p.max_steer_deg) * ((wheel + self.p.steer_trim) - 50) / 50
+            x = (wheel + self.p.steer_trim) - 50
+            side = self.p.max_steer_deg if x >= 0 or self.p.max_steer_left_deg is None else self.p.max_steer_left_deg
+            delta_target = np.radians(side) * x / 50
             v_target = self.p.max_speed_mps * speed / 100
             self.delta += (delta_target - self.delta) * min(1.0, h / self.p.steer_tau_s)
             self.v += (v_target - self.v) * min(1.0, h / self.p.speed_tau_s)

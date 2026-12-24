@@ -56,7 +56,11 @@ class LiveLines:
     """Perception + controller on live frames, for display only (nothing is sent)."""
 
     def __init__(self):
-        self.perc = Perception()
+        from control.camera_model import CameraModelParams
+        from control.perception import PerceptionConfig
+        # The real car's camera, measured (docs/calibration.md); as in race_car.py.
+        self.perc = Perception(PerceptionConfig(camera=CameraModelParams(
+            height_m=0.03, hfov_deg=96.5, pitch_deg=-2.5, k1=0.22)))
         # No learning: the commands are the driver's, not the controller's.
         self.ctrl = Controller(ControllerConfig(learn_car=False, track_memory=False))
         self.last_t, self.ms = None, 0.0

@@ -32,7 +32,8 @@ from .perception import TrackState
 class PlannerConfig:
     # Car (estimates until measured, see docs/calibration.md).
     wheelbase_m: float = 0.065
-    max_steer_deg: float = 30.0
+    max_steer_deg: float = 30.0         # sharpest turn to the right
+    max_steer_left_deg: float | None = None   # to the left; None = as the right
     camera_forward_m: float = 0.03      # camera ahead of the rear axle
     turn_safety: float = 0.9            # plan with this share of the car's sharpest turn
     # Corridor.
@@ -115,8 +116,20 @@ class Planner:
     def __init__(self, config: PlannerConfig | None = None):
         self.cfg = config or PlannerConfig()
         c = self.cfg
-        self.k_car = np.tan(np.radians(c.turn_safety * c.max_steer_deg)) / c.wheelbase_m
+        self.set_car(c.max_steer_deg, c.max_steer_left_deg)
         self.road_half = c.road_half_default_m      # learned from trusted corridors
+
+    def set_car(self, right_deg, left_deg=None):
+        """The sharpest turns the car can make, each side (+ curvature = right)."""
+        c = self.cfg
+        k = lambda deg: np.tan(np.radians(c.turn_safety * deg)) / c.wheelbase_m
+        self.k_right = k(right_deg)
+        self.k_left = k(right_deg if left_deg is None else left_deg)
+        self.k_car = max(self.k_right, self.k_left)    # the sharpest bend this car can turn
+
+    def k_limit(self, k):
+        """The car's limit for each bend, by the bend's side."""
+        return np.where(np.asarray(k) >= 0, self.k_right, self.k_left)
 
     # 1. Corridor -------------------------------------------------------------
     def corridor(self, st: TrackState, guide: np.ndarray, normals: np.ndarray):
@@ -277,7 +290,7 @@ class Planner:
         grip = memory.grip_at(s) if known else np.ones(len(s))
         a_lat = c.lat_accel_mps2 * grip
         v_here = np.minimum(np.sqrt(a_lat / np.maximum(ka, 1e-3)), v_max)
-        v_here[ka > self.k_car] = v_min                         # sharper than the car can turn
+        v_here[ka > self.k_limit(k)] = v_min                    # sharper than the car can turn that way
         # Past the view: always assume the sharpest bend this car can turn (camera-only
         # rule: the car must be able to slow down for it within what it sees). The map
         # (position error ~10-20 cm) may only make this slower, never faster. So the top
@@ -308,5 +321,5 @@ class Planner:
         line, _ = self.racing_line(guide, normals, left, right, end_off)
         k = curvature_along(line, c.curv_window_m)
         return Plan(guide=guide, line=line, left=left, right=right, curvature=k,
-                    speed=self.speed(line, k, speed_now, memory), too_sharp=bool((np.abs(k) > self.k_car).any()),
+                    speed=self.speed(line, k, speed_now, memory), too_sharp=bool((np.abs(k) > self.k_limit(k)).any()),
                     edges_trusted=trusted)

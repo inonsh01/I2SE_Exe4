@@ -582,7 +582,7 @@ class Perception:
             walls |= comp
         return cv2.dilate(walls.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
 
-    def _detect(self, model, labf, L, cache, prior):
+    def _detect(self, model, labf, L, cache, prior, use_walls=True):
         """Road mask + dashes + dash line for one road model."""
         c = self.cfg
         res = c.bev_res_m
@@ -596,7 +596,8 @@ class Perception:
         # Marking candidates: local contrast in the markings' polarity.
         con = self._contrast(L, model.bright_marks, cache)
         peak_min = c.contrast_min if self._dash_peak is None else max(c.contrast_min, c.contrast_rel * self._dash_peak)
-        walls = self._walls((con >= max(c.contrast_min, 0.5 * peak_min)) & self.valid, prior)
+        walls = (self._walls((con >= max(c.contrast_min, 0.5 * peak_min)) & self.valid, prior)
+                 if use_walls else np.zeros(con.shape, bool))
         nr, rlab = cv2.connectedComponents((road & ~walls).astype(np.uint8), connectivity=4)
         # Seeded from the floor right in front of the car: the car is on its road. (Seeding
         # from the followed line would also take in the far side of a border mistaken for it.)
@@ -853,6 +854,21 @@ class Perception:
         if det is None or recal:
             cand = self._candidate_model(labf, L, cache)
             cand_det = self._detect(cand, labf, L, cache, None) if cand is not None else None
+            n_dashes = lambda d: int(d["inliers"].sum()) if d["inliers"] is not None else 0
+            if cand_det is not None and (n_dashes(cand_det) < c.calib_min_dashes
+                                         or cand_det["conf_shape"] < c.calib_min_conf):
+                # Not clear yet. (1) With no line known, dashes far ahead blur into one long
+                # line that looks like a border: try without border walls. (2) Markings about
+                # as bright as the road (differing in color): try the other polarity.
+                # Keep the clearest dashed line.
+                key = lambda d: (n_dashes(d) >= c.calib_min_dashes, d["conf_shape"])
+                flip = RoadModel(cand.lab, cand.tol, not cand.bright_marks)
+                for m, w in ((cand, False), (flip, True), (flip, False)):
+                    d = self._detect(m, labf, L, cache, None, use_walls=w)
+                    if key(d) > key(cand_det):
+                        cand, cand_det = m, d
+                    if key(cand_det)[0] and cand_det["conf_shape"] >= c.calib_min_conf:
+                        break
             # Accept only a clear dashed line that stays put over several frames
             # (random floor specks can line up once, not frame after frame).
             ok = False

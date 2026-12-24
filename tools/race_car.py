@@ -1,6 +1,6 @@
 """Autonomous driving on the real car: perception + controller drive, the human holds the switch.
 
-  python tools/race_car.py                                     # hold G to drive, 20% speed cap
+  python tools/race_car.py                                     # hold G to drive, 30% speed cap
   python tools/race_car.py --max-speed 35 --car-profile recordings/car.json
   python tools/race_car.py --no-hold                           # G starts, runs on its own (the race)
   python tools/race_car.py --dry-run --source clip.mp4         # try it without the car
@@ -8,10 +8,17 @@
 Keys (click the window first, English layout):
   hold G   drive (let go = stop)          --no-hold: press G once to start
   SPACE    stop (ends a --no-hold run)    Q / ESC  stop and quit
+  R        remote control on / off (the car stops at every switch):
+             hold W / S  forward / backward     hold A / D  steer
+             + / -       speed in 5% steps
 
 The car stops when: G is let go, SPACE, the video is older than 0.5 s, the window
 loses focus, the race time is over, or this program dies (the car's own 0.5 s timeout).
-It never drives backward.
+Self-driving never drives backward; only remote control can.
+
+Steering: the car turns far wider to the left (radius ~20-24 cm vs 10 cm right,
+docs/calibration.md), so left turns use the strongest steering command the car takes;
+right turns keep the usual range. The controller learns each side's strength.
 
 Every run is recorded under recordings/race_car_<time>/: raw.mp4 (camera),
 overlay.mp4 (yellow line + Wheel/Speed), run.csv (time,frame,wheel,speed,...).
@@ -34,7 +41,7 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import pygame  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from car.commands import CAR_ADDRESS, STOP, CarCommands  # noqa: E402
+from car.commands import CAR_ADDRESS, STEER_REACH, STOP, CarCommands  # noqa: E402
 from car.video import RTSP_URL, CarVideo  # noqa: E402
 from control.camera_model import CameraModelParams  # noqa: E402
 from control.car_model import CarProfile  # noqa: E402
@@ -42,6 +49,7 @@ from control.controller import Controller, ControllerConfig  # noqa: E402
 from control.overlay import draw_overlay  # noqa: E402
 from control.perception import Perception, PerceptionConfig  # noqa: E402
 from control.start_point import StartPoint  # noqa: E402
+from tools.car_remote import MAX_SPEED as REMOTE_MAX, SPEED_STEP, START_SPEED, update as remote_keys  # noqa: E402
 from tools.overlay_video import video_writer  # noqa: E402
 
 SIZE = (640, 360)      # perception works at this size
@@ -55,13 +63,36 @@ def should_drive(hold, g_held, started, stop, focused, video_ok, elapsed, second
     return g_held if hold else started
 
 
+# The real car's camera, measured (docs/calibration.md): 3 cm high, looking 2-3 degrees up.
+# This low, a degree of tilt moves the floor 30 cm ahead by several centimeters.
+REAL_CAMERA = dict(hfov_deg=96.5, pitch_deg=-2.5, k1=0.22)
+MIN_MOVE = 22.0        # the real car hardly moves below ~20% (measured): slower means stopped
+# A new car (no --car-profile file yet) starts from the measured car, then learns: radius
+# 10 cm right at Wheel 100%, 20 cm left at Wheel 0% (with LEFT_REACH), 40-50% Speed ~
+# 0.42-0.51 m/s, command -> motion ~0.24 s (docs/calibration.md).
+MEASURED_CAR = CarProfile(mps_per_pct=0.0105, curv_per_pct=1 / 0.10 / 50, curv_per_pct_left=1 / 0.20 / 50,
+                          latency_s=0.25)
+
+
+LEFT_REACH = 0x7F      # steering byte range to the left: the most the car takes (measured: left
+                       # radius 24 cm at the usual 0x40, 20 cm here); the right keeps 0x40
+
+
+def to_car_wheel(wheel: float) -> float:
+    """Wheel % (0 full left, 100 full right) -> the Wheel % to send with the car's steering
+    reach set to LEFT_REACH: the left gets the whole range, the right stays as before."""
+    if wheel <= 50:
+        return wheel
+    return 50 + (wheel - 50) * STEER_REACH / LEFT_REACH
+
+
 class Driver:
     """Perception + controller for one frame at a time; the same code drives the sim in the tests."""
 
-    def __init__(self, max_speed, cam_height, car_profile=None):
-        self.max_speed = max_speed
-        self.perc = Perception(PerceptionConfig(camera=CameraModelParams(height_m=cam_height)))
-        profile = CarProfile.load(car_profile) if car_profile and os.path.exists(car_profile) else None
+    def __init__(self, max_speed, cam_height, car_profile=None, camera=None, min_move=0.0, start_car=None):
+        self.max_speed, self.min_move = max_speed, min_move
+        self.perc = Perception(PerceptionConfig(camera=CameraModelParams(height_m=cam_height, **(camera or {}))))
+        profile = CarProfile.load(car_profile) if car_profile and os.path.exists(car_profile) else start_car
         self.ctrl = Controller(ControllerConfig(speed_max=max_speed), car=profile)
         self.start = StartPoint()
         self.crossings: list[float] = []   # times the car was at the start point (the first = the start)
@@ -89,6 +120,8 @@ class Driver:
             self.crossings.append(self.start.t_at_start)
         wheel, speed = self.ctrl.step(st, racing=drive, at_start=at_start, start_since_m=since)
         speed = min(speed, self.max_speed)
+        if 0 < speed < self.min_move:
+            speed = min(self.min_move, self.max_speed)   # a crawl the car cannot do: its slowest move
         if drive and not self.start.started and self.ctrl.state == self.ctrl.NORMAL:
             self.start.start(frame)           # driving off from here: this is the start line
             self._first = True
@@ -113,7 +146,7 @@ def text(img, s, org, scale, color):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--max-speed", type=float, default=20.0, help="Speed %% cap (default 20)")
+    ap.add_argument("--max-speed", type=float, default=30.0, help="Speed %% cap (default 30)")
     ap.add_argument("--seconds", type=float, default=60.0, help="race length, from the first start")
     ap.add_argument("--no-hold", action="store_true", help="G starts the run; no need to keep holding it")
     ap.add_argument("--cam-height", type=float, default=0.03, help="camera lens above the floor, meters")
@@ -125,7 +158,8 @@ def main():
     address = ("127.0.0.1", CAR_ADDRESS[1]) if args.dry_run else CAR_ADDRESS
     hold = not args.no_hold
 
-    driver = Driver(args.max_speed, args.cam_height, args.car_profile)
+    driver = Driver(args.max_speed, args.cam_height, args.car_profile, camera=REAL_CAMERA, min_move=MIN_MOVE,
+                    start_car=MEASURED_CAR)
 
     out_dir = os.path.join(args.out, time.strftime("race_car_%Y%m%d_%H%M%S"))
     os.makedirs(out_dir)
@@ -135,7 +169,8 @@ def main():
     cw = csv.writer(csv_file)
     cw.writerow(["time", "frame", "wheel", "speed", "driving", "state", "source", "conf", "lap"])
 
-    car = CarCommands(address)                         # no reverse: allow_reverse stays off
+    car = CarCommands(address)                         # reverse only in remote control (below)
+    car.steer_reach = LEFT_REACH                       # see to_car_wheel
     video = CarVideo(args.source, size=SIZE)
     pygame.init()
     screen = pygame.display.set_mode(SIZE)
@@ -144,6 +179,7 @@ def main():
 
     started, start_t, last_t, k = False, None, None, 0
     wheel, speed, drive, view = *STOP, False, None
+    remote, r_wheel, r_speed, r_dir, last_loop = False, STOP[0], START_SPEED, "STOP", time.monotonic()
     print(__doc__)
     try:
         running = True
@@ -157,28 +193,51 @@ def main():
                         running = False
                     elif event.key == pygame.K_g and not started:
                         started, start_t = True, time.monotonic()
-                    elif event.key == pygame.K_SPACE and not hold:
+                    elif event.key == pygame.K_r:
+                        remote, r_wheel, r_dir = not remote, STOP[0], "STOP"
+                        car.send(*STOP)                # stop at every switch
+                    elif remote and event.key in (pygame.K_PLUS, pygame.K_EQUALS, pygame.K_KP_PLUS):
+                        r_speed = min(r_speed + SPEED_STEP, REMOTE_MAX)
+                    elif remote and event.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
+                        r_speed = max(r_speed - SPEED_STEP, 0)
+                    elif event.key == pygame.K_SPACE and not hold and not remote:
                         running = False                # a --no-hold run ends on SPACE
 
             held = pygame.key.get_pressed()
             ok, frame, t = video.read()
             elapsed = time.monotonic() - start_t if start_t else 0.0
-            drive = should_drive(hold, held[pygame.K_g], started, held[pygame.K_SPACE],
-                                 pygame.key.get_focused(), ok, elapsed, args.seconds)
+            drive = not remote and should_drive(hold, held[pygame.K_g], started, held[pygame.K_SPACE],
+                                                pygame.key.get_focused(), ok, elapsed, args.seconds)
+            now = time.monotonic()
+            dt, last_loop = now - last_loop, now
+            if remote:
+                r_dir, r_wheel = remote_keys(held[pygame.K_w], held[pygame.K_s], held[pygame.K_a], held[pygame.K_d],
+                                             held[pygame.K_SPACE] or not pygame.key.get_focused(), r_wheel, dt)
 
             if ok and t != last_t:                     # a new frame: perceive, decide, record
                 last_t = t
                 wheel, speed, st = driver.step(frame, drive, elapsed)
+                if remote:                             # the lines are still drawn; you drive
+                    wheel, speed = r_wheel, {"FORWARD": r_speed, "BACKWARD": -r_speed}.get(r_dir, 0.0)
                 view = driver.overlay(frame, st, wheel, speed)
                 raw_w.write(frame)
                 over_w.write(view)
                 cw.writerow([f"{elapsed:.3f}", k, f"{wheel:.1f}", f"{speed:.1f}", int(drive),
-                             driver.ctrl.state, st.line_source, f"{st.line_conf:.2f}", len(driver.lap_times)])
+                             "REMOTE" if remote else driver.ctrl.state, st.line_source, f"{st.line_conf:.2f}",
+                             len(driver.lap_times)])
                 k += 1
-            car.send(*((wheel, speed) if drive else STOP))   # every loop: keeps the 0.5 s timer fed
+            car.allow_reverse = remote                 # self-driving can never reverse
+            if remote:
+                r_cmd = {"FORWARD": r_speed, "BACKWARD": -r_speed}.get(r_dir, 0.0)
+                car.send(to_car_wheel(r_wheel), r_cmd)
+            else:
+                car.send(*((to_car_wheel(wheel), speed) if drive else STOP))   # every loop: feeds the 0.5 s timer
 
             shown = view.copy() if view is not None else np.zeros((SIZE[1], SIZE[0], 3), np.uint8)
-            if drive:
+            if remote:
+                text(shown, f"REMOTE  {r_dir}  speed {r_speed}%  (W/S A/D, +/-, R = back to self-driving)",
+                     (15, 65), 0.55, (255, 160, 0))
+            elif drive:
                 text(shown, f"DRIVING  {elapsed:.1f}/{args.seconds:.0f}s  cap {args.max_speed:.0f}%",
                      (15, 65), 0.8, (0, 200, 0))
             else:

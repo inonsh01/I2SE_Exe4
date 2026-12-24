@@ -58,3 +58,13 @@ def test_profile_save_and_load(tmp_path):
     q = CarProfile.load(str(path))
     assert q == p
     assert CarProfile.load(str(tmp_path / "missing.json")) == CarProfile()
+
+
+def test_learns_a_car_that_turns_wider_to_the_left():
+    # like the real car: about half the curvature to the left
+    # (on the S-track: it turns both ways; a car that has hardly turned left keeps its guess)
+    _, _, ctrl = drive(30, VehicleParams(max_steer_deg=30, max_steer_left_deg=16), ("snake", "dark_mat", 0))
+    car = ctrl.learner.profile
+    right, left = car.max_steer_deg(0.065), car.max_steer_left_deg(0.065)
+    assert 13 < left < 20 and right > 20 and left < 0.8 * right   # true: 16 left, 30 right
+    assert abs(ctrl.max_steer_left_deg - left) < 1e-6              # and the controller uses it

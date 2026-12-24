@@ -137,6 +137,8 @@ def main():
     ap.add_argument("--realism", action="store_true", help="harder camera: glare, shadows, shake, compression")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ap.add_argument("--save", default=None, help="write the results to this JSON file")
+    ap.add_argument("--steer-left-deg", type=float, default=None,
+                    help="car's sharpest turn to the LEFT (deg); the real car: about half the right's curvature")
     ap.add_argument("--courses", action="store_true", help="random courses (tuning set) instead of the fixed tracks")
     ap.add_argument("--holdout", action="store_true", help="with --courses: the held-out set")
     ap.add_argument("--video", action="append", default=[], help="also this real track video (repeatable)")
@@ -150,6 +152,8 @@ def main():
     vehicle = {}
     if args.steer_deg is not None:
         vehicle["max_steer_deg"] = args.steer_deg
+    if args.steer_left_deg is not None:
+        vehicle["max_steer_left_deg"] = args.steer_left_deg
     if args.max_speed is not None:
         vehicle["max_speed_mps"] = args.max_speed
     out = {"seconds": seconds, "vehicle": vehicle, "sim": [], "videos": []}

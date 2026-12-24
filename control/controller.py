@@ -106,11 +106,12 @@ class Controller:
         """Use (learned) car numbers for steering and planning, within sane limits."""
         c, pc = self.cfg, self.planner.cfg
         c.max_steer_deg = float(np.clip(car.max_steer_deg(c.wheelbase_m), 10.0, 45.0))
+        self.max_steer_left_deg = float(np.clip(car.max_steer_left_deg(c.wheelbase_m), 5.0, 45.0))
         c.steer_trim = float(np.clip(car.steer_trim, -15.0, 15.0))
-        pc.max_steer_deg = c.max_steer_deg
+        pc.max_steer_deg, pc.max_steer_left_deg = c.max_steer_deg, self.max_steer_left_deg
         pc.speed_pct_per_mps = float(np.clip(car.speed_pct_per_mps, 20.0, 500.0))
         pc.lag_s = float(np.clip(car.latency_s, 0.1, 0.8))
-        self.planner.k_car = np.tan(np.radians(pc.turn_safety * pc.max_steer_deg)) / pc.wheelbase_m
+        self.planner.set_car(pc.max_steer_deg, pc.max_steer_left_deg)
 
     def reset(self):
         self.state = self.STOPPED
@@ -133,7 +134,10 @@ class Controller:
         ld = float(np.hypot(x, yr))
         alpha = np.arctan2(x, yr)
         delta = np.arctan(2 * c.wheelbase_m * np.sin(alpha) / max(ld, 1e-3))
-        return float(np.clip(50 + 50 * delta / np.radians(c.max_steer_deg) + c.steer_trim, 0, 100))
+        # Each side by its own strength: a left turn needs more Wheel % on a car that
+        # turns wider to the left.
+        side = c.max_steer_deg if delta >= 0 else self.max_steer_left_deg
+        return float(np.clip(50 + 50 * delta / np.radians(side) + c.steer_trim, 0, 100))
 
     @staticmethod
     def _line_points(st: TrackState):
@@ -250,8 +254,9 @@ class Controller:
                 # Standing still gives the same view forever (e.g. started inside a bend):
                 # after a while creep forward, following a weak line if there is one.
                 # Never creep blind: only along a (weak) line that perception does see.
+                # Not along a "line" guessed from edge fits: unreliable in a bend.
                 creep = (self._wait >= c.wait_creep_frames and st.has_line()
-                         and st.line_conf > 0.05 and st.line_source != "hold")
+                         and st.line_conf > 0.05 and st.line_source == "dashes")
                 if creep:
                     lp, _ = self._line_points(st)
                     q = lp[int(np.argmin(np.abs(np.hypot(lp[:, 0], lp[:, 1]) - 0.15)))]
@@ -304,7 +309,9 @@ class Controller:
 
         # Lost: no usable line, or only one held from earlier frames. Slow down to a
         # crawl, keep the last steering.
-        if not st.has_line() or st.line_conf < c.lost_conf or st.line_source == "hold":
+        # A line guessed from the edge fits (no road guide either) is not followed as a
+        # line: in a bend it points the wrong way. Crawl on as when lost.
+        if (not st.has_line() or st.line_conf < c.lost_conf or st.line_source in ("hold", "edges")):
             self.state = self.LOST
             self._lost += 1
             cap = c.lost_speed if self._lost < c.lost_crawl_frames else c.crawl_speed

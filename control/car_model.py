@@ -96,14 +96,22 @@ class EgoMotion:
 class CarProfile:
     """What we know about the car. Starts from estimates, then learned."""
     mps_per_pct: float = 1.2 / 100     # m/s per Speed %
-    curv_per_pct: float = float(np.tan(np.radians(30.0)) / 0.065 / 50)   # 1/m per Wheel % from 50
+    curv_per_pct: float = float(np.tan(np.radians(30.0)) / 0.065 / 50)   # 1/m per Wheel % from 50 (right)
     steer_trim: float = 0.0            # Wheel % that really drives straight is 50 + trim
     latency_s: float = 0.40            # command -> motion response (WiFi + motor lag), until measured
     samples: int = 0                   # how many measurements the numbers rest on
+    curv_per_pct_left: float | None = None   # the same to the left; None = as the right
+
+    @property
+    def curv_left(self) -> float:
+        return self.curv_per_pct if self.curv_per_pct_left is None else self.curv_per_pct_left
 
     @property
     def max_curv(self) -> float:
         return self.curv_per_pct * 50
+
+    def max_steer_left_deg(self, wheelbase_m: float) -> float:
+        return float(np.degrees(np.arctan(self.curv_left * 50 * wheelbase_m)))
 
     @property
     def speed_pct_per_mps(self) -> float:
@@ -220,8 +228,24 @@ class CarLearner:
             if keep.sum() >= 10:
                 a, b = np.polyfit(x[keep], y[keep], 1)
             if a > 0:
-                p.curv_per_pct = blend(self.prior.curv_per_pct, float(a), n_whl)
-                p.steer_trim = blend(self.prior.steer_trim, float(-b / a), n_whl)
+                trim = float(-b / a)
+                a_r = a_l = float(a)
+                # Each side on its own (the real car turns far wider to the left): a line
+                # through the straight-ahead point, one per side, when both were driven.
+                xs = x - trim
+                for sign in (1, -1):
+                    m = sign * xs > 5
+                    if m.sum() >= 15 and np.ptp(xs[m]) > 12:
+                        xm, ym = xs[m], y[m]
+                        a_s = float(xm @ ym / (xm @ xm))
+                        r = np.abs(ym - a_s * xm)
+                        k = r <= np.percentile(r, 80)
+                        a_s = float(xm[k] @ ym[k] / (xm[k] @ xm[k]))
+                        if a_s > 0:
+                            a_r, a_l = (a_s, a_l) if sign > 0 else (a_r, a_s)
+                p.curv_per_pct = blend(self.prior.curv_per_pct, a_r, n_whl)
+                p.curv_per_pct_left = blend(self.prior.curv_left, a_l, n_whl)
+                p.steer_trim = blend(self.prior.steer_trim, trim, n_whl)
                 learned = max(learned, n_whl)
         if learned:
             p.samples = self.prior.samples + learned

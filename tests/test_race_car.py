@@ -80,3 +80,13 @@ def test_laps_without_a_start_line_in_the_simulator():
         e = (where[int(round(t * 25))] - start_s) % L
         assert min(e, L - e) < 0.20
     assert driver.ctrl.memory.known()                                 # the track map was learned
+
+
+def test_left_turns_get_the_whole_steering_range():
+    from race_car import LEFT_REACH, to_car_wheel
+    from car.commands import STEER_REACH, build_packet
+    byte = lambda w: build_packet(to_car_wheel(w), 0, reach=LEFT_REACH)[9]
+    assert byte(50) == 0x80                                    # straight stays straight
+    assert byte(0) == 0x80 - LEFT_REACH                        # full left: the strongest the car takes
+    assert byte(100) == 0x80 + STEER_REACH                     # full right: as before
+    assert byte(75) == build_packet(75, 0)[9]                  # the right side is unchanged
