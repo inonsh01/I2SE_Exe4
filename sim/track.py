@@ -39,6 +39,8 @@ class TrackStyle:
     dash_len_m: float = 0.03
     gap_len_m: float = 0.03
     dash_width_m: float = 0.008
+    start_line: bool = True              # draw the checkered start line
+    board_margin_m: float | None = None  # the board ends this far from the road; None = no end in sight
 
 
 STYLES = {
@@ -55,6 +57,14 @@ STYLES = {
         road=(225, 228, 230), dash=(25, 25, 25),
         edge=(25, 25, 25), edge_alt=None,
         edge_width_m=0.006, dash_len_m=0.022, gap_len_m=0.029, dash_width_m=0.008,
+    ),
+    # Hand-drawn pink board: thin black marker lines, no start line (photo, 2026-12-24).
+    "pink_board": TrackStyle(
+        name="pink_board", floor=(125, 130, 130), surface=(170, 147, 237),
+        road=(170, 147, 237), dash=(46, 21, 29),
+        edge=(46, 21, 29), edge_alt=None,
+        edge_width_m=0.0035, dash_len_m=0.036, gap_len_m=0.025, dash_width_m=0.0035,
+        start_line=False, board_margin_m=0.015,
     ),
 }
 
@@ -101,6 +111,20 @@ PRESETS = {
                 (2.45, 0.40), (2.15, 0.22), (1.90, 0.50), (1.80, 0.95),
                 (1.55, 1.10), (1.30, 0.95), (1.20, 0.50), (0.95, 0.22),
                 (0.65, 0.40), (0.45, 0.80), (0.20, 1.10), (0.15, 1.35)],
+    ),
+    # The 70x100 cm pink board, traced from its photo, in the direction the real car can
+    # drive (both U-turns to the right, see docs/calibration.md).
+    "pink_board": dict(
+        road_width_m=0.12,
+        points=[(0.350, 0.068), (0.405, 0.068), (0.465, 0.068), (0.524, 0.068), (0.584, 0.067), (0.643, 0.066), 
+                (0.703, 0.066), (0.763, 0.065), (0.822, 0.070), (0.874, 0.093), (0.899, 0.144), (0.906, 0.203), 
+                (0.907, 0.263), (0.907, 0.322), (0.909, 0.377), (0.912, 0.437), (0.913, 0.496), (0.905, 0.555), 
+                (0.869, 0.599), (0.813, 0.617), (0.758, 0.604), (0.730, 0.555), (0.719, 0.496), (0.713, 0.437), 
+                (0.708, 0.377), (0.695, 0.320), (0.649, 0.288), (0.596, 0.280), (0.536, 0.279), (0.476, 0.280), 
+                (0.417, 0.279), (0.359, 0.289), (0.309, 0.316), (0.284, 0.369), (0.270, 0.427), (0.262, 0.486), 
+                (0.255, 0.545), (0.227, 0.595), (0.173, 0.610), (0.118, 0.590), (0.088, 0.548), (0.081, 0.489), 
+                (0.081, 0.429), (0.078, 0.370), (0.075, 0.310), (0.074, 0.250), (0.076, 0.191), (0.082, 0.132), 
+                (0.114, 0.086), (0.171, 0.072), (0.231, 0.069), (0.291, 0.069)],
     ),
 }
 
@@ -208,6 +232,10 @@ def render_topdown(centerline_m: np.ndarray, road_width_m: float, style: TrackSt
     hi = cl.max(axis=0) + road_width_m / 2 + margin_m
     w, h = int(np.ceil(hi[0] * px_per_m)), int(np.ceil(hi[1] * px_per_m))
     img = np.full((h, w, 3), style.surface, np.uint8)
+    if style.board_margin_m is not None:
+        b = int((margin_m - style.board_margin_m) * px_per_m)
+        img[:] = style.floor
+        img[b:h - b, b:w - b] = style.surface
     pts = cl * px_per_m
     edge_px = style.edge_width_m * px_per_m
     road_px = road_width_m * px_per_m
@@ -252,6 +280,8 @@ def render_topdown(centerline_m: np.ndarray, road_width_m: float, style: TrackSt
         else:
             i += 1
 
+    if not style.start_line:
+        return img, cl
     # Checkered start/finish line across the road at s = 0.
     p0 = pts[0]
     t = pts[1] - pts[0]
@@ -269,8 +299,8 @@ def render_topdown(centerline_m: np.ndarray, road_width_m: float, style: TrackSt
 
 def make_track(preset: str = "oval_s", style: str | TrackStyle = "white_board",
                px_per_m: float = 800.0, seed: int | None = None) -> Track:
-    """Build a track from a preset shape ('oval_s', 'snake', 'random') and a style
-    ('dark_mat', 'white_board', 'random' or a TrackStyle)."""
+    """Build a track from a preset shape ('oval_s', 'snake', 'pink_board', 'random') and a style
+    ('dark_mat', 'white_board', 'pink_board', 'random' or a TrackStyle)."""
     rng = np.random.default_rng(seed)
     if preset == "random":
         points, road_width = _random_points(rng), float(rng.uniform(0.16, 0.24))

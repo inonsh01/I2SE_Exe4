@@ -17,6 +17,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from control import real_car
+
 
 @dataclass
 class CameraParams:
@@ -30,6 +32,13 @@ class CameraParams:
     k1: float = 0.12             # radial (barrel) lens distortion; 0 = none
     max_dist_m: float = 4.0      # ground farther than this is not drawn
     supersample: int = 2         # render bigger, then shrink (less aliasing)
+
+
+def real_camera() -> CameraParams:
+    """The real car's camera, as measured (docs/calibration.md)."""
+    return CameraParams(hfov_deg=real_car.CAMERA_HFOV_DEG, height_m=real_car.CAMERA_HEIGHT_M,
+                        pitch_deg=real_car.CAMERA_PITCH_DEG, forward_m=real_car.CAMERA_FORWARD_M,
+                        k1=real_car.CAMERA_K1)
 
 
 class Camera:
