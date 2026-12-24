@@ -52,7 +52,7 @@ them and the fit says 15.1 cm.
 
 | What | In the code | Measured | Another team, same car model |
 |---|---|---|---|
-| Camera height | 4.5 cm | 3.0 cm | 3.1-3.2 cm |
+| Camera height (3.3 cm is used, see the second drives below) | 4.5 cm | 3.0 cm | 3.1-3.2 cm |
 | Horizontal field of view (pinhole) | 100° | 95-98° | ~95° |
 | Tilt | 0° | 2-3° up | 2.4° up |
 | Lens distortion k1 | 0.12 | ~0.22 | - |
@@ -90,6 +90,19 @@ The values used are in between; measure again when there are more runs.
 
 The dashes there look grey and striped (ceiling lamps shining on the paint): contrast 46-60, while the
 start of a drive needed 60. That is why the car waited. A row of 7 dashes is now enough at 42.
+
+### From the second drives (2026-12-24)
+
+Recordings `car_race_20261224_152432` and `_152516`; both left the road at the first U-turn.
+
+- **Turning seen from the floor is ~20% too small** at every turning speed (lamp reflections, blur). Turning seen
+  in the room above the horizon gives 166-185° on the half circles driven by hand, so the driver now uses that.
+- **Camera height 3.3 cm** instead of 3.0: with 3.0 the 12 cm road looked 10.8 cm wide. This rests on the road
+  width and board shape we were given; worth checking with a ruler.
+- Steering strength and delay: the numbers above still fit best, not changed.
+- **The outer edge of the bends was seen but not recognised** (too pale). It is now found as a long thin line.
+- The simulator did not leave the road with the old camera height and floor turning, so it does not explain the
+  exits; the missing outer edge is the likely cause, from the recordings. Only a new drive can confirm it.
 
 ## Pink board (measured by another team)
 

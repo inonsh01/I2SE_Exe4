@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 
 from . import real_car as car
+from .background_turn import BackgroundTurn
 from .car_model import EgoMotion
 from .perception import TrackState
 
@@ -33,6 +34,8 @@ class EdgeDriverConfig:
     lost_frames: int = 40               # frames without any road in view before stopping
     # Edges.
     edge_min_len_m: float = 0.06        # shorter marks are dashes or dirt
+    thin_m: float = 0.024               # lines narrower than this are also found by brightness alone
+    thin_contrast: float = 12.0         # (0-255): far away they are too pale for the road's colour test
     # Dashed line: seen farther than the edges, so it shows where they must be.
     line_max_y_m: float = 0.42
     line_min_conf: float = 0.3
@@ -76,15 +79,18 @@ class EdgeDriver:
         self._t = None
         self._widths: list = []
         self._ready = self._lost = 0
+        self._dark_lines = True                             # darker than the road, like the dashes
         self._ego = EgoMotion()
+        self._room = BackgroundTurn()
 
     @property
     def laps(self) -> float:
         """Laps so far, from the car's total turning (a loop is one full turn)."""
         return abs(self._h) / (2 * np.pi)
 
-    def step(self, st: TrackState, t: float) -> tuple[float, float]:
-        """One frame, seen at time t (s) -> Wheel %, Speed %."""
+    def step(self, st: TrackState, t: float, frame: np.ndarray | None = None) -> tuple[float, float]:
+        """One frame, seen at time t (s) -> Wheel %, Speed %. The picture itself shows how much the car turned."""
+        turn = None if frame is None else self._room.update(frame)
         dt = 0.04 if self._t is None else float(np.clip(t - self._t, 0.01, 0.2))
         self._t, self.used_state = t, st
         if st.bev_grid is None or "road" not in st.debug:   # perception does not know the road yet
@@ -94,7 +100,7 @@ class EdgeDriver:
                 return self._send(t, self.wheel, self.cfg.slow_speed)
             self.state = self.STOPPED if moving or self.state == self.STOPPED else self.WAITING
             return self._send(t, 50.0, 0.0)
-        self._move(st, t, dt)
+        self._move(st, t, dt, turn)
         self._remember(st)
         self._lost = self._lost + 1 if self._road_in_view(st) < 0.03 else 0
         if self._lost >= self.cfg.lost_frames or self.state == self.STOPPED:
@@ -125,13 +131,15 @@ class EdgeDriver:
         return float(v), float(k)
 
     # 1. Map ------------------------------------------------------------------
-    def _move(self, st, t, dt):
-        """Where the car is now: from how the floor moved in the picture, or else from the commands."""
+    def _move(self, st, t, dt, room_turn=None):
+        """Where the car is now: turning from the room, distance from the floor, or else from the commands."""
         self._v, self._k = self._follow_command(self._v, self._k, self._command_at(t - dt - car.DELAY_S), dt)
         ds, turn = self._v * dt, self._v * dt * self._k
         seen = self._ego.update(st.debug["bev"], st.bev_valid, st.bev_grid)
         if seen.ok and abs(seen.ds) < 0.04 and abs(seen.dtheta) < 0.25:
             ds, turn = seen.ds, seen.dtheta
+        if room_turn is not None:
+            turn = room_turn
         self._h += turn / 2
         self._x += ds * np.sin(self._h)
         self._y += ds * np.cos(self._h)
@@ -148,7 +156,30 @@ class EdgeDriver:
         length = np.hypot(stats[:, cv2.CC_STAT_WIDTH], stats[:, cv2.CC_STAT_HEIGHT]) * res
         small = (length < c.edge_min_len_m) & (stats[:, cv2.CC_STAT_AREA] * res * res < 0.0005)
         small[0] = True
-        return ~small[label]
+        return ~small[label] | self._thin_lines(st)
+
+    def _thin_lines(self, st) -> np.ndarray:
+        """Long thin lines that stand out from their surroundings, except the dashed one."""
+        c, (x0, y0, res) = self.cfg, st.bev_grid
+        light = cv2.GaussianBlur(cv2.cvtColor(st.debug["bev"], cv2.COLOR_BGR2LAB)[..., 0], (3, 3), 0)
+        size = int(c.thin_m / res) | 1
+        shape = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+        dashes = np.zeros((0, 2)) if st.dashes is None else np.asarray(st.dashes)[:, :2]
+        col, row = ((dashes[:, 0] - x0) / res).astype(int), ((y0 - dashes[:, 1]) / res).astype(int)
+        inside = (row >= 0) & (row < light.shape[0]) & (col >= 0) & (col < light.shape[1])
+        hats = [cv2.morphologyEx(light, kind, shape) for kind in (cv2.MORPH_BLACKHAT, cv2.MORPH_TOPHAT)]
+        if inside.sum() >= 3:
+            dark, bright = (np.median(cv2.dilate(h, np.ones((5, 5), np.uint8))[row[inside], col[inside]]) for h in hats)
+            self._dark_lines = bool(dark >= bright)
+        line = ((hats[0 if self._dark_lines else 1] > c.thin_contrast) & st.bev_valid).astype(np.uint8)
+        path = st.path if st.path is not None else dashes[np.argsort(dashes[:, 1])]
+        if st.line_source == "dashes" and len(path) >= 2:   # far dashes run into one long line
+            points = np.stack([(path[:, 0] - x0) / res, (y0 - path[:, 1]) / res], 1).round().astype(np.int32)
+            cv2.polylines(line, [points[:, None]], False, 0, int(0.024 / res))
+        _, label, stats, _ = cv2.connectedComponentsWithStats(line)
+        long = np.hypot(stats[:, cv2.CC_STAT_WIDTH], stats[:, cv2.CC_STAT_HEIGHT]) * res >= c.edge_min_len_m
+        long[0] = False
+        return long[label]
 
     def _match(self, st, edge):
         """Correct the position: shift and turn a little so the edges seen now fall on those in the map."""

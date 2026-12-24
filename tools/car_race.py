@@ -187,7 +187,7 @@ def main():
                 if running:
                     first_t = t if first_t is None else first_t
                     state = perception.process(frame)
-                    wheel, speed = driver.step(state, t)
+                    wheel, speed = driver.step(state, t, frame)
                     car.send(wheel, speed)
                     work_ms.append(1000 * (time.perf_counter() - work))
                     note = f"{time.monotonic() - started:4.1f} s   laps ~{driver.laps:.1f}"

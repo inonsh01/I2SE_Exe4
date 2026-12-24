@@ -38,8 +38,8 @@ Simulated car with the measured size, camera, steering, speed and delay. Speed 2
 | 6 random boards the car can physically drive (24 s) | 1 each | 6 without leaving the road, body at least 0.9 cm from the edges |
 
 An off-track counts the middle of the car. The weak spot is the pink board's sharp left bend (about
-1.6 m into the lap). With a simulated car that differs from its numbers (34 s, one run each): 15% faster or
-20% sharper to the left - no exit; 7% less steering, 0.05 s later, or every second frame lost - 2 exits.
+1.6 m into the lap). With a simulated car that differs from its numbers (10 s, 2 runs each):
+as measured - no exits; 15% faster - 1 exit; 8% less steering or 0.05 s later - 1 exit in each run.
 
 ## 2. Simulator benchmark
 

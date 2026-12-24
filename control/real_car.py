@@ -6,7 +6,7 @@ WIDTH_M = 0.034
 CAMERA_FORWARD_M = 0.037          # camera ahead of the rear axle
 
 # Camera, for 640x360 frames.
-CAMERA_HEIGHT_M = 0.030
+CAMERA_HEIGHT_M = 0.033           # fits the 12 cm road in the videos; by ruler 3.0-3.2 cm
 CAMERA_HFOV_DEG = 97.0
 CAMERA_PITCH_DEG = -2.5           # negative = looking slightly up
 CAMERA_K1 = 0.22
