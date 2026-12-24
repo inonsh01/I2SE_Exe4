@@ -21,16 +21,79 @@ def _text(img, s, org, scale, color, thick):
 
 
 RACING = (255, 80, 255)                               # magenta: the line the car actually aims for
+EDGE = (40, 40, 255)                                  # red: the road borders, as the car sees them
+
+
+def _center_x(state: TrackState, y: float) -> float:
+    """X of the found line at distance y (0 = straight ahead of the car if there is none)."""
+    if state.path is not None and len(state.path) >= 2 and np.all(np.diff(state.path[:, 1]) > 0):
+        if state.path[0, 1] <= y <= state.path[-1, 1]:
+            return float(np.interp(y, state.path[:, 1], state.path[:, 0]))
+    x = state.line_x(y)
+    return x if np.isfinite(x) else 0.0
+
+
+def road_borders(state: TrackState, half_width_m: float = 0.025, y_range=(0.07, 0.5), step_m: float = 0.01):
+    """Left and right road borders (lists of (N, 2) X,Y runs, meters) from perception's drivable map.
+
+    On each row ahead: from the line outward to where the road ends, in the part the camera
+    sees. The map is shrunk by the car's half width (perception), so that is added back to
+    get the painted border. These are the walls the planner keeps the car inside.
+    """
+    out = {-1: [], 1: []}
+    if state.drivable is None or state.bev_grid is None or state.bev_valid is None:
+        return out[-1], out[1]
+    x0, y0, res = state.bev_grid
+    drv, valid = state.drivable, state.bev_valid
+    H, W = drv.shape
+    runs = {-1: [], 1: []}
+    for y in np.arange(y_range[0], y_range[1], step_m):
+        row = int(round((y0 - y) / res))
+        col = int(round((_center_x(state, y) - x0) / res))
+        found = {-1: None, 1: None}
+        if 0 <= row < H and 0 <= col < W and drv[row, col]:
+            for sign in (-1, 1):
+                cols = np.arange(col, -1, -1) if sign < 0 else np.arange(col, W)
+                off = np.nonzero(~drv[row, cols])[0]
+                if len(off) and valid[row, cols[off[0]]]:            # the road ends where the camera sees
+                    found[sign] = (x0 + cols[off[0]] * res + sign * half_width_m, y)
+        for sign in (-1, 1):
+            if found[sign] is not None:
+                runs[sign].append(found[sign])
+            elif runs[sign]:
+                out[sign].append(np.array(runs[sign]))
+                runs[sign] = []
+    for sign in (-1, 1):
+        if runs[sign]:
+            out[sign].append(np.array(runs[sign]))
+    return out[-1], out[1]
+
+
+def draw_borders(out: np.ndarray, state: TrackState, cam: CameraModel, thickness: int) -> np.ndarray:
+    sx, sy = out.shape[1] / cam.p.width, out.shape[0] / cam.p.height
+    for side in road_borders(state):
+        for run in side:
+            if len(run) < 3:                                     # a single row is not a border
+                continue
+            u, v, vis = cam.ground_to_image(run[:, 0], run[:, 1])
+            pts = np.stack([u[vis] * sx, v[vis] * sy], axis=1)
+            if len(pts) >= 2:
+                cv2.polylines(out, [np.round(pts).astype(np.int32)], False, EDGE, thickness, cv2.LINE_AA)
+    return out
 
 
 def draw_overlay(frame: np.ndarray, state: TrackState, cam: CameraModel, wheel: float, speed: float,
                  drive_state: str | None = None, debug: bool = True,
-                 racing_line: np.ndarray | None = None) -> np.ndarray:
+                 racing_line: np.ndarray | None = None, borders: bool = True) -> np.ndarray:
     """Return a copy of `frame` with the overlay drawn on it.
-    racing_line (optional, FR-O2): the planned line (X, Y in m), drawn thin in magenta."""
+    racing_line (optional, FR-O2): the planned line (X, Y in m), drawn thin in magenta.
+    borders: the road borders the car sees, in red."""
     h, w = frame.shape[:2]
     k = h / 360.0                                     # scale everything with the frame height
-    out = draw_line_overlay(frame.copy(), state, cam, thickness=max(2, int(round(5 * k))))
+    out = frame.copy()
+    if borders:
+        out = draw_borders(out, state, cam, max(2, int(round(3 * k))))
+    out = draw_line_overlay(out, state, cam, thickness=max(2, int(round(5 * k))))
     if racing_line is not None and len(racing_line) >= 2:
         u, v, vis = cam.ground_to_image(racing_line[:, 0], racing_line[:, 1])
         sx, sy = w / cam.p.width, h / cam.p.height

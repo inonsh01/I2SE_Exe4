@@ -39,6 +39,8 @@ class TrackStyle:
     dash_len_m: float = 0.03
     gap_len_m: float = 0.03
     dash_width_m: float = 0.008
+    dashes: bool = True          # False: no center line (a course marked by its borders only)
+    start_line: bool = True      # False: no checkered start line
 
 
 STYLES = {
@@ -78,6 +80,42 @@ def random_style(rng: np.random.Generator) -> TrackStyle:
         dash_len_m=float(rng.uniform(0.02, 0.05)),
         gap_len_m=float(rng.uniform(0.02, 0.05)),
         dash_width_m=float(rng.uniform(0.005, 0.012)),
+    )
+
+
+def random_course_style(rng: np.random.Generator) -> TrackStyle:
+    """Any course: the real courses change and the last one is unknown, so every look the
+    car might meet is drawn at random - never modelled on one course.
+
+    - center line: dashed (70%) or none (30%: the course is marked by its borders only)
+    - borders: thin drawn lines (50%), solid bands (25%) or two-color curbs (25%)
+    - outside the road: the same surface as the road (drawn on one mat/board) or another
+    - colors, line widths, dash sizes: random, with enough contrast to be seen
+    - never a checkered start line
+    """
+    def color():
+        return tuple(int(c) for c in rng.integers(0, 256, 3))
+
+    def contrasting(ref):
+        while True:
+            c = color()
+            if abs(np.mean(c) - np.mean(ref)) > 70:
+                return c
+
+    road = color()
+    dash = contrasting(road)
+    kind = rng.choice(["drawn", "band", "curb"], p=[0.5, 0.25, 0.25])
+    edge = dash if (kind == "drawn" and rng.random() < 0.6) else contrasting(road)
+    edge_alt = contrasting(edge) if kind == "curb" else None
+    width = float(rng.uniform(0.003, 0.008) if kind == "drawn" else rng.uniform(0.01, 0.025))
+    surface = road if (kind == "drawn" and rng.random() < 0.7) or rng.random() < 0.3 else color()
+    return TrackStyle(
+        name=f"course_{kind}", floor=color(), surface=surface, road=road, dash=dash,
+        edge=edge, edge_alt=edge_alt, edge_width_m=width,
+        dash_len_m=float(rng.uniform(0.015, 0.05)),
+        gap_len_m=float(rng.uniform(0.015, 0.05)),
+        dash_width_m=float(rng.uniform(0.004, 0.012)),
+        dashes=bool(rng.random() < 0.7), start_line=False,
     )
 
 
@@ -229,7 +267,7 @@ def render_topdown(centerline_m: np.ndarray, road_width_m: float, style: TrackSt
     _draw_polyline(img, pts, style.road, road_px, True)
 
     # Dashed center line.
-    closed = np.vstack([pts, pts[:1]])
+    closed = np.vstack([pts, pts[:1]]) if style.dashes else np.zeros((0, 2))
     seg = np.linalg.norm(np.diff(closed, axis=0), axis=1) / px_per_m
     s = np.concatenate([[0.0], np.cumsum(seg)])
     period = style.dash_len_m + style.gap_len_m
@@ -253,6 +291,8 @@ def render_topdown(centerline_m: np.ndarray, road_width_m: float, style: TrackSt
             i += 1
 
     # Checkered start/finish line across the road at s = 0.
+    if not style.start_line:
+        return img, cl
     p0 = pts[0]
     t = pts[1] - pts[0]
     t /= np.linalg.norm(t)
@@ -270,7 +310,8 @@ def render_topdown(centerline_m: np.ndarray, road_width_m: float, style: TrackSt
 def make_track(preset: str = "oval_s", style: str | TrackStyle = "white_board",
                px_per_m: float = 800.0, seed: int | None = None) -> Track:
     """Build a track from a preset shape ('oval_s', 'snake', 'random') and a style
-    ('dark_mat', 'white_board', 'random' or a TrackStyle)."""
+    ('dark_mat', 'white_board', 'random', 'course' (any course, see random_course_style)
+    or a TrackStyle)."""
     rng = np.random.default_rng(seed)
     if preset == "random":
         points, road_width = _random_points(rng), float(rng.uniform(0.16, 0.24))
@@ -279,7 +320,8 @@ def make_track(preset: str = "oval_s", style: str | TrackStyle = "white_board",
         points = [(x * cfg.get("scale", 1.0), y * cfg.get("scale", 1.0)) for x, y in cfg["points"]]
         road_width = cfg["road_width_m"]
     if isinstance(style, str):
-        style = random_style(rng) if style == "random" else STYLES[style]
+        style = (random_style(rng) if style == "random" else random_course_style(rng)
+                 if style == "course" else STYLES[style])
     centerline = _resample_closed(_catmull_rom_closed(points), step_m=0.005)
     image, centerline = render_topdown(centerline, road_width, style, px_per_m)
     return Track(image=image, px_per_m=px_per_m, centerline=centerline,
