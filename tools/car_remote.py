@@ -6,7 +6,11 @@
 Click the window first so it gets the keys (English keyboard layout):
   hold W forward · hold S backward · let go = stop
   hold A / D steer left / right · let go = back to straight
-  + / - speed · SPACE stop (while held) · Q or ESC stop and quit
+  + / - speed · SPACE stop (while held) · L lines on/off · Q or ESC stop and quit
+
+Lines (on by default): the self-driving code's perception runs live on the
+video and draws the center line it found. Its Wheel/Speed (bottom right) are
+what it WOULD send; only your keys reach the car.
 
 If the window loses focus the car stops. The car also stops by itself if this
 program dies (CarCommands sends a stop after 0.5 s without a new command).
@@ -14,6 +18,7 @@ program dies (CarCommands sends a stop after 0.5 s without a new command).
 import argparse
 import os
 import sys
+import time
 from pathlib import Path
 
 import cv2
@@ -25,11 +30,14 @@ import pygame  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from car.commands import CAR_ADDRESS, STOP, CarCommands, build_packet  # noqa: E402
 from car.video import RTSP_URL, CarVideo  # noqa: E402
+from control.controller import Controller, ControllerConfig  # noqa: E402
+from control.overlay import draw_overlay  # noqa: E402
+from control.perception import Perception  # noqa: E402
 
 START_SPEED, SPEED_STEP, MAX_SPEED = 5, 5, 100  # % - always starts gentle
 STRAIGHT = int(STOP[0])                          # Wheel %: 0 full left, 50 straight, 100 full right
 STEER_RATE = 100.0                               # Wheel % per second: straight to full lock in 0.5 s
-SIZE = (640, 360)
+SIZE = (640, 360)                                # also the size perception works at
 
 
 def update(forward, backward, left, right, stop, wheel, dt):
@@ -44,6 +52,31 @@ def update(forward, backward, left, right, stop, wheel, dt):
     return direction, wheel
 
 
+class LiveLines:
+    """Perception + controller on live frames, for display only (nothing is sent)."""
+
+    def __init__(self):
+        self.perc = Perception()
+        # No learning: the commands are the driver's, not the controller's.
+        self.ctrl = Controller(ControllerConfig(learn_car=False, track_memory=False))
+        self.last_t, self.ms = None, 0.0
+
+    def draw(self, frame, t):
+        """Frame with the found line and the controller's suggestion; reuses the last result
+        when the frame has not changed."""
+        if t != self.last_t:
+            t0 = time.perf_counter()
+            self.st = self.perc.process(frame)
+            self.wheel, self.speed = self.ctrl.step(self.st)
+            self.ms, self.last_t = 1000 * (time.perf_counter() - t0), t
+        over = draw_overlay(frame, self.ctrl.used_state or self.st, self.perc.cam,
+                            self.wheel, self.speed, self.ctrl.state)
+        text = f"AUTO would send (not sent)  {self.ms:.0f} ms/frame"
+        cv2.putText(over, text, (SIZE[0] - 400, SIZE[1] - 110), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 4)
+        cv2.putText(over, text, (SIZE[0] - 400, SIZE[1] - 110), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (80, 240, 80), 1)
+        return over
+
+
 def draw(frame, video_ok, direction, speed, wheel, dry_run):
     """The video (or black) with what we send written on it, as a BGR image."""
     view = frame.copy() if frame is not None else np.zeros((SIZE[1], SIZE[0], 3), np.uint8)
@@ -55,13 +88,13 @@ def draw(frame, video_ok, direction, speed, wheel, dry_run):
     lines = [(f"{direction}  speed {speed}%  throttle 0x{throttle:02X}", 0.9, color),
              (f"wheel {w}% ({turn})", 0.8, (255, 255, 0)),
              ("hold W fwd | S back | A/D steer", 0.55, (255, 255, 255)),
-             ("+/- speed | SPACE stop | Q quit", 0.55, (255, 255, 255))]
+             ("+/- speed | SPACE stop | L lines | Q quit", 0.55, (255, 255, 255))]
     if not video_ok:
         lines.append(("NO VIDEO", 0.8, (0, 0, 255)))
     if dry_run:
         lines.append(("DRY RUN - not sending to the car", 0.6, (0, 255, 255)))
     for i, (text, scale, col) in enumerate(lines):
-        y = 35 + 32 * i
+        y = 65 + 32 * i                              # below the line overlay's status text
         cv2.putText(view, text, (15, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 4)
         cv2.putText(view, text, (15, y), cv2.FONT_HERSHEY_SIMPLEX, scale, col, 2)
     return view
@@ -81,6 +114,7 @@ def main():
     pygame.display.set_caption("car remote - click here")
     clock = pygame.time.Clock()
     speed, wheel = START_SPEED, float(STRAIGHT)
+    lines, show_lines = LiveLines(), True
     print(__doc__)
     try:
         running = True
@@ -92,6 +126,8 @@ def main():
                 elif event.type == pygame.KEYDOWN:
                     if event.key in (pygame.K_q, pygame.K_ESCAPE):
                         running = False
+                    elif event.key == pygame.K_l:
+                        show_lines = not show_lines
                     elif event.key in (pygame.K_PLUS, pygame.K_EQUALS, pygame.K_KP_PLUS):
                         speed = min(speed + SPEED_STEP, MAX_SPEED)
                     elif event.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
@@ -104,7 +140,9 @@ def main():
             signed = {"FORWARD": speed, "BACKWARD": -speed}.get(direction, 0)
             car.send(wheel, signed)                    # every loop: keeps the car's 0.5 s timer fed
 
-            ok, frame, _ = video.read()
+            ok, frame, t = video.read()
+            if show_lines and ok:
+                frame = lines.draw(frame, t)
             rgb = cv2.cvtColor(draw(frame, ok, direction, speed, wheel, args.dry_run), cv2.COLOR_BGR2RGB)
             screen.blit(pygame.image.frombuffer(rgb.tobytes(), SIZE, "RGB"), (0, 0))
             pygame.display.flip()
