@@ -67,8 +67,9 @@ class TrackMemory:
 
     # Recording ------------------------------------------------------------------
     def update(self, ds: float, dtheta: float, start_line: bool, start_dist: float,
-               trouble: bool = False, off_track: bool = False):
-        """Call every frame: the motion since the last frame and what perception sees."""
+               trouble: bool = False, off_track: bool = False, start_since: float = 0.0):
+        """Call every frame: the motion since the last frame and what perception sees.
+        start_since: the start line was crossed this far back (a start point known late)."""
         c = self.cfg
         self.s += max(ds, 0.0)
         self._th += dtheta
@@ -81,25 +82,32 @@ class TrackMemory:
             if off_track:
                 self._off.add(seg)
         close = start_line and start_dist < c.cross_dist_m
-        if close and not self._near_line and self._plausible_lap():
-            self._new_lap()
+        if close and not self._near_line and self._plausible_lap(start_since):
+            self._new_lap(start_since)
         self._near_line = close or (self._near_line and start_line)
         self._check()
 
-    def _plausible_lap(self) -> bool:
+    def _plausible_lap(self, since: float = 0.0) -> bool:
         """A start line now ends a lap only if the lap is long enough - and, once the lap
         length is known, about that long (a false start line mid-lap is ignored)."""
         c = self.cfg
         if self.lap == 0:
             return True
-        if self.s < c.min_lap_m:
+        s = self.s - since
+        if s < c.min_lap_m:
             return False
         if self.length is not None:
-            return abs(self.s / self.length - 1) <= c.lap_tol
+            return abs(s / self.length - 1) <= c.lap_tol
         return True
 
-    def _new_lap(self):
+    def _new_lap(self, since: float = 0.0):
         c = self.cfg
+        # What was driven after the start line belongs to the next lap.
+        cut = self.s - since
+        i = int(np.searchsorted(self._rec_s, cut, side="right"))
+        carry_s, carry_th = self._rec_s[i:], self._rec_th[i:]
+        th_cut = self._rec_th[i - 1] if i > 0 else 0.0
+        self._rec_s, self._rec_th = self._rec_s[:i], self._rec_th[:i]
         if self.lap >= 1 and len(self._rec_s) > 20:
             s, th = np.array(self._rec_s), np.array(self._rec_th)
             if self.length is None and self._cand is not None and abs(s[-1] / self._cand[0] - 1) <= c.lap_tol:
@@ -126,8 +134,8 @@ class TrackMemory:
                         self.grip[i] *= c.grip_up
                 np.clip(self.grip, c.grip_min, c.grip_max, out=self.grip)
         self.lap += 1
-        self.s, self._th = 0.0, 0.0
-        self._rec_s, self._rec_th = [], []
+        self.s, self._th = self.s - cut, self._th - th_cut
+        self._rec_s, self._rec_th = [x - cut for x in carry_s], [x - th_cut for x in carry_th]
         self._trouble, self._off = set(), set()
         self.sure = self.length is not None
 

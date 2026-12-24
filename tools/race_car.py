@@ -15,6 +15,9 @@ It never drives backward.
 
 Every run is recorded under recordings/race_car_<time>/: raw.mp4 (camera),
 overlay.mp4 (yellow line + Wheel/Speed), run.csv (time,frame,wheel,speed,...).
+
+Laps: the course has no start line, so the spot where the car starts driving is
+remembered as one (control/start_point.py): place the car where the start should be.
 """
 import argparse
 import csv
@@ -38,6 +41,7 @@ from control.car_model import CarProfile  # noqa: E402
 from control.controller import Controller, ControllerConfig  # noqa: E402
 from control.overlay import draw_overlay  # noqa: E402
 from control.perception import Perception, PerceptionConfig  # noqa: E402
+from control.start_point import StartPoint  # noqa: E402
 from tools.overlay_video import video_writer  # noqa: E402
 
 SIZE = (640, 360)      # perception works at this size
@@ -59,14 +63,40 @@ class Driver:
         self.perc = Perception(PerceptionConfig(camera=CameraModelParams(height_m=cam_height)))
         profile = CarProfile.load(car_profile) if car_profile and os.path.exists(car_profile) else None
         self.ctrl = Controller(ControllerConfig(speed_max=max_speed), car=profile)
+        self.start = StartPoint()
+        self.crossings: list[float] = []   # times the car was at the start point (the first = the start)
+        self.how: list[str] = []           # how each lap ended: "view" or "turn"
+        self._first = False                # the start was just remembered: tell the controller next frame
+        self._motion = (0.0, 0.0)          # last measured motion (distance, turn) between frames
         self.states, self.ms = {}, []
 
-    def step(self, frame, drive):
-        """New frame -> (wheel, speed, track state). Not driving: the controller rests and learns nothing."""
+    @property
+    def lap_times(self) -> list[float]:
+        return [round(b - a, 2) for a, b in zip(self.crossings, self.crossings[1:])]
+
+    def step(self, frame, drive, t):
+        """New frame at time t -> (wheel, speed, track state). Not driving: the controller rests
+        and learns nothing."""
         t0 = time.perf_counter()
         st = self.perc.process(frame)
-        wheel, speed = self.ctrl.step(st, racing=drive)
+        at_start, since = False, 0.0
+        if drive and self._first:
+            at_start, self._first = True, False
+            self.crossings.append(t)
+        elif drive and self.start.started and self.start.update(frame, *self._motion, t):
+            at_start, since = True, self.start.since_m
+            self.how.append(self.start.how)
+            self.crossings.append(self.start.t_at_start)
+        wheel, speed = self.ctrl.step(st, racing=drive, at_start=at_start, start_since_m=since)
         speed = min(speed, self.max_speed)
+        if drive and not self.start.started and self.ctrl.state == self.ctrl.NORMAL:
+            self.start.start(frame)           # driving off from here: this is the start line
+            self._first = True
+        learner = self.ctrl.learner
+        if not drive:
+            self._motion = (0.0, 0.0)
+        elif learner is not None and learner.mot and learner.mot[-1].ok:
+            self._motion = (learner.mot[-1].ds, learner.mot[-1].dtheta)
         self.ms.append(1000 * (time.perf_counter() - t0))
         if drive:
             self.states[self.ctrl.state] = self.states.get(self.ctrl.state, 0) + 1
@@ -103,7 +133,7 @@ def main():
         video_writer(os.path.join(out_dir, "overlay.mp4"), FPS, SIZE)
     csv_file = open(os.path.join(out_dir, "run.csv"), "w", newline="")
     cw = csv.writer(csv_file)
-    cw.writerow(["time", "frame", "wheel", "speed", "driving", "state", "source", "conf"])
+    cw.writerow(["time", "frame", "wheel", "speed", "driving", "state", "source", "conf", "lap"])
 
     car = CarCommands(address)                         # no reverse: allow_reverse stays off
     video = CarVideo(args.source, size=SIZE)
@@ -138,12 +168,12 @@ def main():
 
             if ok and t != last_t:                     # a new frame: perceive, decide, record
                 last_t = t
-                wheel, speed, st = driver.step(frame, drive)
+                wheel, speed, st = driver.step(frame, drive, elapsed)
                 view = driver.overlay(frame, st, wheel, speed)
                 raw_w.write(frame)
                 over_w.write(view)
                 cw.writerow([f"{elapsed:.3f}", k, f"{wheel:.1f}", f"{speed:.1f}", int(drive),
-                             driver.ctrl.state, st.line_source, f"{st.line_conf:.2f}"])
+                             driver.ctrl.state, st.line_source, f"{st.line_conf:.2f}", len(driver.lap_times)])
                 k += 1
             car.send(*((wheel, speed) if drive else STOP))   # every loop: keeps the 0.5 s timer fed
 
@@ -155,8 +185,13 @@ def main():
                 why = ("TIME UP" if elapsed >= args.seconds else "NO VIDEO" if not ok
                        else "hold G to drive" if hold else "G to start, SPACE to stop" if not started else "STOPPED")
                 text(shown, f"STOPPED - {why}", (15, 65), 0.8, (0, 0, 255))
+            laps = driver.lap_times
+            if driver.crossings:
+                lap_now = elapsed - driver.crossings[-1]
+                best = f"  best {min(laps):.2f}s" if laps else ""
+                text(shown, f"laps {len(laps)}  this lap {lap_now:.1f}s{best}", (15, 100), 0.7, (255, 255, 0))
             if args.dry_run:
-                text(shown, "DRY RUN - not sending to the car", (15, 100), 0.6, (0, 255, 255))
+                text(shown, "DRY RUN - not sending to the car", (15, 135), 0.6, (0, 255, 255))
             rgb = cv2.cvtColor(shown, cv2.COLOR_BGR2RGB)
             screen.blit(pygame.image.frombuffer(rgb.tobytes(), SIZE, "RGB"), (0, 0))
             pygame.display.flip()
@@ -178,6 +213,8 @@ def main():
     result = {"frames": k, "driving_s": round(sum(states.values()) / FPS, 1),
               "states": {s: round(v / n, 3) for s, v in states.items()},
               "ms_per_frame": round(float(np.mean(ms)), 1) if ms else None,
+              "laps": len(driver.lap_times), "lap_times": driver.lap_times,
+              "best_lap": min(driver.lap_times) if driver.lap_times else None, "lap_end": driver.how,
               "max_speed": args.max_speed, "cam_height_m": args.cam_height}
     with open(os.path.join(out_dir, "result.json"), "w") as f:
         json.dump(result, f, indent=2)

@@ -35,9 +35,14 @@ class Motion:
 class EgoMotion:
     """Floor motion between consecutive bird's-eye views -> camera motion."""
 
-    def __init__(self, max_y_m: float = 0.40, min_points: int = 12):
+    def __init__(self, max_y_m: float = 0.40, min_points: int = 6, corner_min: float = 0.002):
+        """Only real corners are tracked (corner strength >= corner_min): on a plain floor
+        the strongest points are image noise, which does not move with the floor, and a
+        point on a line cannot show motion along it - both would read as "standing still".
+        Real floors and dash ends give plenty (20-30 per frame on the real car's videos)."""
         self.max_y_m = max_y_m
         self.min_points = min_points
+        self.corner_min = corner_min
         self._prev = None
 
     def reset(self):
@@ -55,7 +60,12 @@ class EgoMotion:
             return Motion(0.0, 0.0, False)
         g0, m0 = prev
         p0 = cv2.goodFeaturesToTrack(g0, maxCorners=200, qualityLevel=0.01, minDistance=6, mask=m0)
-        if p0 is None or len(p0) < self.min_points:
+        if p0 is None:
+            return Motion(0.0, 0.0, False)
+        eig = cv2.cornerMinEigenVal(g0, 3)
+        xy = p0.reshape(-1, 2).astype(int)
+        p0 = p0[eig[xy[:, 1], xy[:, 0]] >= self.corner_min]
+        if len(p0) < self.min_points:
             return Motion(0.0, 0.0, False)
         p1, st, _ = cv2.calcOpticalFlowPyrLK(g0, gray, p0, None, winSize=(21, 21), maxLevel=3)
         good = st.ravel() == 1

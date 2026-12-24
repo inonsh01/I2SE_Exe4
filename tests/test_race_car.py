@@ -36,10 +36,47 @@ def test_driver_laps_the_simulator_and_rests_when_not_driving():
     _, frame, _ = car.read()
     for k in range(25 * 25):                                          # 25 s
         drive = k >= 25                                               # 1 s resting first
-        wheel, speed, _ = driver.step(frame, drive)
+        wheel, speed, _ = driver.step(frame, drive, k / 25)
         assert speed <= 40
         if not drive:
             assert (wheel, speed) == (50.0, 0.0)
         car.send(wheel, speed)
         _, frame, _ = car.read()
     assert car.info["laps"] >= 1 and car.info["off_track_events"] == 0
+
+
+def test_laps_without_a_start_line_in_the_simulator():
+    """The sim's checkered line is hidden: laps come from the remembered start point only."""
+    from race_car import Driver
+    from sim.camera import CameraParams
+    from sim.simulator import SimCar, Simulator
+    from sim.track import make_track
+
+    sim = Simulator(make_track("oval_s", "dark_mat", seed=1), CameraParams(), seed=1)
+    car, driver = SimCar(sim), Driver(max_speed=40, cam_height=sim.camera.p.height_m)
+    perceive = driver.perc.process
+
+    def no_start_line(frame):
+        st = perceive(frame)
+        st.start_line = False
+        return st
+    driver.perc.process = no_start_line
+
+    _, frame, _ = car.read()
+    where, start_s = [], None
+    for k in range(25 * 40):                                          # 40 s
+        n = len(driver.crossings)
+        wheel, speed, _ = driver.step(frame, True, k / 25)
+        where.append(sim.track.project(sim.car.x, sim.car.y)["s_m"])
+        if start_s is None and len(driver.crossings) > n:
+            start_s = where[-1]
+        car.send(wheel, speed)
+        _, frame, _ = car.read()
+
+    L, times = sim.track.length_m, driver.lap_times
+    assert len(times) >= 3 and car.info["off_track_events"] == 0
+    assert max(times[1:]) - min(times[1:]) < 0.5                       # the same spot every lap
+    for t in driver.crossings[1:]:                                    # ...and that spot is the start
+        e = (where[int(round(t * 25))] - start_s) % L
+        assert min(e, L - e) < 0.20
+    assert driver.ctrl.memory.known()                                 # the track map was learned

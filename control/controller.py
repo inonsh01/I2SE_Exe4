@@ -202,7 +202,10 @@ class Controller:
         self.debug = {"lookahead": ld, "kappa": kappa, "goal": (float(x_goal), float(y_goal)),
                       "edges_trusted": plan.edges_trusted, "too_sharp": plan.too_sharp}
 
-    def step(self, st: TrackState, racing: bool = True, dt: float = 1 / 25) -> tuple[float, float]:
+    def step(self, st: TrackState, racing: bool = True, dt: float = 1 / 25,
+             at_start: bool = False, start_since_m: float = 0.0) -> tuple[float, float]:
+        """at_start: the car passed the start point (control/start_point.py) start_since_m ago -
+        for the track memory it is a start line there; driving itself does not change."""
         wheel, speed = self._step(st, racing)
         # Learn the car from how the floor moved, paired with the commands sent.
         if self.learner is not None and racing and st.bev_grid is not None and "bev" in st.debug:
@@ -217,7 +220,8 @@ class Controller:
                 ds, dth = self._last_motion     # a frame without a measurement: as the last one
                 trouble = self.state in (self.ROAD, self.LOST) or (self.state == self.NORMAL
                                                                     and st.line_conf < self.cfg.slow_conf)
-                self.memory.update(ds, dth, st.start_line, st.start_dist_m,
+                self.memory.update(ds, dth, st.start_line or at_start, 0.0 if at_start else st.start_dist_m,
+                                   start_since=start_since_m if at_start else 0.0,
                                    trouble=trouble, off_track=self.state == self.OFF_TRACK)
                 if self.memory.known() and self.memory.race_off is None:
                     pc = self.planner.cfg               # the road as learned, minus the car and a margin
@@ -237,6 +241,8 @@ class Controller:
         # Waiting: do not move before perception has a confident line.
         if not self._locked:
             good = st.has_line() and st.line_conf >= c.lock_conf and st.line_source != "hold"
+            # A course without a center line: road seen ahead is enough to drive off.
+            good = good or (not st.center_line and self.planner.road_guide(st) is not None)
             self._lock_count = self._lock_count + 1 if good else 0
             if self._lock_count < c.lock_frames:
                 self.state = self.WAITING
@@ -273,7 +279,12 @@ class Controller:
             if road is not None:
                 self.state = self.ROAD
                 self._no_road, self._lost = 0, 0
-                self._follow(st, road, conf=c.conf_full, cap=c.road_speed)
+                # A course without a center line: the road middle IS the line, at full plan
+                # speed. Otherwise it is the slow fallback for a lost dashed line.
+                normal = not st.center_line and line_ok and not off
+                # (Slower where the borders are seen less surely.)
+                self._follow(st, road, conf=max(st.line_conf, 0.3) if normal else c.conf_full,
+                             cap=c.speed_max if normal else c.road_speed)
                 return self.wheel, self.speed
 
         # Off-track: no road under / ahead of the car for a few frames.
