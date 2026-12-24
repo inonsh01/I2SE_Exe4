@@ -89,7 +89,7 @@ def test_sees_a_pale_road_edge():
 
 def test_drives_through_the_tight_bends(monkeypatch):
     """A whole lap, one fixed noise, with a car that fits the pink board: 10 cm radius right, 18 cm left.
-    The real one (12 / 20 cm) cannot stay inside the lines there, see docs/calibration.md."""
+    The real one (12 / 20 cm) barely fits there, if at all, see docs/calibration.md."""
     curvature = (-1 / 0.18, -1 / 0.18, -2.1, 0.8, 5.2, 1 / 0.102)
     monkeypatch.setattr(real_car, "STEER_CURVATURE", curvature)
     monkeypatch.setattr(edge_driver, "CURVATURE", curvature)

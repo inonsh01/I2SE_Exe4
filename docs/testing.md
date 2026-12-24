@@ -39,7 +39,8 @@ These runs used a car with a 10 cm radius to the right and 18 cm to the left. Sp
 
 **The real car turns wider** (12 / 20 cm, filmed from above, see docs/calibration.md). With those numbers the pink
 board does not work: 2 of 4 runs of 9 s stayed on the road (one of those never started), and the body goes over the
-lines. The real car left the road in every drive so far. It needs sharper steering, not only a better driver.
+lines. The real car has no clean lap yet: it leaves the pink board, and on a white board it drove two
+laps but went over the outer line in right bends. See [HANDOFF.md](HANDOFF.md).
 
 ## 2. Simulator benchmark
 

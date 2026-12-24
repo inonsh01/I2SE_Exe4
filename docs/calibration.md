@@ -119,7 +119,8 @@ with the turning seen in the room to 2-5°.
 
 All seven drives together give the steering curve in `control/real_car.py`; below Wheel ~15% it turns no sharper.
 
-**The car as it is cannot stay inside the lines of the pink board.** Farthest from the middle of the road on the best
+**The car as it is barely fits the pink board, or does not.** The body passes the line by ~3 mm, which is within the
+measuring error. Farthest from the middle of the road on the best
 possible lap (computed; at 4.3 cm the body touches the line, 6 cm is the line itself):
 
 | Radius right | left 16 cm | left 20 cm |
@@ -130,6 +131,12 @@ possible lap (computed; at 4.3 cm the body touches the line, 6 cm is the line it
 | 13 cm | 4.7 cm | 7.7 cm |
 
 Next: measure stronger steering to the right (`tools/car_drive_test.py --right`); it helped to the left.
+
+### White board (2026-12-24)
+
+Recording `car_race_20261224_155852`, driven before the numbers above were put in: 36 s without being touched, two laps
+of about 13 s each (the same view of the room comes back). In right bends the car went over the outer line and came
+back (seen at 5, 13 and 26 s), so these are not clean laps.
 
 ## Pink board (measured by another team)
 

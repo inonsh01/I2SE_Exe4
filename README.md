@@ -5,6 +5,8 @@
 
 ---
 
+**Continuing the work on the real car? Start with [docs/HANDOFF.md](docs/HANDOFF.md).**
+
 ## 1. Problem Statement
 
 A small RC car carries a WiFi FPV camera on its roof and streams live video of
