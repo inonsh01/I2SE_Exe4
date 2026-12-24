@@ -21,10 +21,26 @@ Quick check while working: `python tools/benchmark.py --quick` (6 tracks, 30 s, 
 | `test_track_memory.py` | Hand-made drive on a known track: the map needs two agreeing laps and puts the bend where it was driven; a false start line mid-lap is ignored; a bend that does not match the map -> not sure; grip rises after clean laps and drops where there was trouble. |
 | `test_webapp.py` | Web app: page and live video served; Start drives autonomously, the emergency stop works from any phone; only one phone controls; manual driving stops when the phone goes quiet; laps counted from the start line match the simulator. |
 | `test_track_memory.py` (racing line) | On a known bend: outside before, inside at the apex, outside after; never past the half width; straighter than the road. |
+| `test_edge_driver.py` | The real car's driver: waits until the road is known; stops when the road is gone; its idea of the car's motion matches the simulated car; drives through the pink board's tight bends. |
+| `test_car_race.py` | The race tool without a car: records video, overlay and CSV; SPACE stops the car with the very next command; full left uses the stronger steering command; the real car never drives without the window. |
 | `test_race.py` | A 30 s closed-loop race on the oval: at least one lap, no off-track. |
 
 Known gap (marked `xfail`): on the white-board style the road looks like the floor
 around it, so the drivable-road map covers the whole view.
+
+## The real car's driver, in the simulator (2026-12-24)
+
+Simulated car with the measured size, camera, steering, speed and delay. Speed 25-28%.
+
+| Board | Runs | Result |
+|---|---|---|
+| Pink board, first lap (16 s) | 12 noise conditions | 10 without leaving the road |
+| 6 random boards the car can physically drive (24 s) | 1 each | 6 without leaving the road, body at least 1.2 cm from the edges |
+
+An off-track counts the middle of the car. The weak spot is the pink board's sharp left bend
+(about 1.6 m into the lap): the car's left radius (20 cm) leaves about 1 cm there. An earlier version left the
+road more often when the simulated car differed from the measurements (15% faster, 7% less steering,
+0.05 s later, or every second frame lost).
 
 ## 2. Simulator benchmark
 
