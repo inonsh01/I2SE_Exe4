@@ -1,7 +1,7 @@
 # Simulator Calibration (sim ↔ real)
 
-Status: **estimated from course videos**, to be replaced by real measurements
-(ruler on the track and the car).
+Status: **the real car and the pink board are measured** (2026-12-24, below). The code and
+the simulator still use the older estimates from the course videos, until the next task.
 
 ## Method
 
@@ -15,7 +15,7 @@ pixels on that row is `W = du·h / dv` (independent of the lens focal length `f`
 3. Assume a camera height `h` and field of view, convert to centimeters.
 4. Render the simulator from the same pose and compare side by side.
 
-## Current estimates
+## Estimates still used in the code (from the course videos)
 
 | Parameter | Value | Source |
 |---|---|---|
@@ -32,7 +32,7 @@ pixels on that row is `W = du·h / dv` (independent of the lens focal length `f`
 All lengths scale with the assumed camera height: if the real height is 5 cm,
 every length above grows by 5/4.5.
 
-## Measured on the real car (2026-12-23)
+## Measured on the real car: video and commands (2026-12-23)
 
 | What | Value | How |
 |---|---|---|
@@ -43,8 +43,51 @@ every length above grows by 5/4.5.
 | Steering direction, forward, emergency stop | correct | `tools/car_command_test.py` |
 | Stops by itself when we go silent | ~1 s | 1.26-1.28 s in 3 runs, minus ~0.25 s human reaction |
 
-The delay is from a change in front of the camera to the frame in our code. The time from
-sending a command until the car moves is not measured yet and comes on top of it.
+The delay is from a change in front of the camera to the frame in our code.
+
+## Measured on the real car: camera and driving (2026-12-24)
+
+Camera: computed from two photos of an A4 page on the floor. The page moved 15.0 cm between
+them and the fit says 15.1 cm.
+
+| What | In the code | Measured | Another team, same car model |
+|---|---|---|---|
+| Camera height | 4.5 cm | 3.0 cm | 3.1-3.2 cm |
+| Horizontal field of view (pinhole) | 100° | 95-98° | ~95° |
+| Tilt | 0° | 2-3° up | 2.4° up |
+| Lens distortion k1 | 0.12 | ~0.22 | - |
+| Camera ahead of the rear axle | 3 cm | 3.7 cm | 3.5-3.6 cm |
+| Wheelbase | 6.5 cm | 4.0 cm | 4.0-4.4 cm |
+| Car width | - | 3.4 cm | 3.2 cm (body) |
+
+Driving, on a smooth floor (`tools/car_drive_test.py`):
+
+| What | Value | Note |
+|---|---|---|
+| Distance in 1 s at Speed 25 / 30 / 40 / 50% | 20 / 27 / 42 / 51 cm | includes starting and rolling out |
+| Speed 12-20% | ~3 cm/s, hardly moves | speed is not proportional to Speed % |
+| Command -> motion seen in the video | ~0.24 s (0.22-0.30, 8 runs) | includes the video delay |
+| Radius right, Wheel 100% | 10.4, 10.1 cm | other team ~13 cm |
+| Radius left, Wheel 0% | 24.3, 24.0 cm | other team ~15.5 cm |
+| Radius left, stronger steering byte (reach 96 / 127) | 19.8 / 20.0 cm | the starter code's limit (64) is not the car's limit; 96 is enough |
+| Wheel 50% | drifts right, 8-22° in 1 s | needs a constant correction to the left |
+
+All turns were measured at Speed 25%; faster turns may be wider. The top speed was not
+measured (the box says 47-83 cm/s, depending on the speed mode).
+
+## Pink board (measured by another team)
+
+70 x 100 cm, road 12 cm wide, one lap in the middle of the road 310 cm, one dash + gap
+~5.3 cm. In driving order (cm): straight 66.5, left 90° 14, straight 36, left U-turn 31,
+straight 15, right 90° 17, straight 18.5, right 90° 19, straight 15, left U-turn 28,
+straight 35.5, left 90° 14. Checked: the pieces add up to 309.5 cm, close to within ~6 cm
+and fit on the board.
+
+Does the car fit (ideal path, car 3.2 cm wide, so its center has 4.4 cm to each side)?
+
+- In this order, no: a U-turn has room for a radius of ~13-14 cm and our car needs 20 to the left.
+- **In the opposite direction, yes** (allowed): the U-turns become right turns. With a left
+  radius of 20 cm the center moves up to ~2 cm from the middle; with 24 cm, over 3 cm.
 
 ## Check from perception (bird's-eye view of the real videos, Dec 2026)
 
@@ -77,12 +120,10 @@ slightly under = the safe side). `--car-profile file.json` keeps it between race
 On the real car this replaces most of the hand measurements below; the camera
 geometry (height, tilt, field of view) still has to be measured.
 
-## Still to measure on the real track and car
+## Still to measure
 
-1. Camera height above the floor.
-2. Road width, dash length and gap on each track; overall track size or a top-down photo.
-3. Wheelbase; turning radius at Wheel 0% / 100%.
-4. Speed at a few Speed % values; command latency.
+1. Driving on the board itself (grip may differ from the floor) and turning at higher speed.
+2. The exact Wheel % that drives straight.
 
 ## Known differences (sim vs real)
 

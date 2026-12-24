@@ -57,6 +57,11 @@ def test_sender_drives_backward_only_when_allowed(fake_car):
         last_packet(fake_car, 0.2)                                      # drain the stop packets
 
 
+def test_stronger_steering_keeps_the_center():
+    assert [build_packet(w, 0, reach=0x7F)[9] for w in (0, 50, 100)] == [0x01, 0x80, 0xFF]
+    assert build_packet(0, 0, reach=500)[9] == 0x01
+
+
 def test_not_a_number_means_stop():
     assert build_packet(float("nan"), 50) == build_packet(*STOP)
     assert build_packet(50, float("nan")) == build_packet(*STOP)
