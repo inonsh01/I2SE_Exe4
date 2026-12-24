@@ -8,7 +8,6 @@ track. The pink board is only an example.
 ```bash
 git clone https://github.com/inonsh01/I2SE_Exe4.git
 cd I2SE_Exe4
-git checkout real-car-driving
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m pytest tests          # everything passes, 1 expected failure
@@ -27,8 +26,12 @@ the videos show people, and this repository is public. Ask for the existing ones
 
 ## Branches
 
-Two open pull requests, neither merged: #5 (`real-car-sim` -> `main`) and #6 (`real-car-driving` -> `real-car-sim`).
-Work from `real-car-driving`; it contains both. Merge #5 first, then #6.
+Everything here is in `main`. Start a new branch from it, or merge it into yours.
+
+`tzoofe-dev` has a second driver for the real car (`tools/race_car.py`, built on the older controller), a keyboard
+remote and start point detection. It is not merged. Merging `main` into it conflicts in `sim/track.py` and
+`sim/vehicle.py`. Still to decide: which driver to continue with. Run both on the white board and compare; the start
+point detection is useful either way, since laps are only estimated here.
 
 ## What works
 
