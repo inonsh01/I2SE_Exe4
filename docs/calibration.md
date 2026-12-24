@@ -75,6 +75,22 @@ Driving, on a smooth floor (`tools/car_drive_test.py`):
 All turns were measured at Speed 25%; faster turns may be wider. The top speed was not
 measured (the box says 47-83 cm/s, depending on the speed mode).
 
+### From the first run by itself (2026-12-24)
+
+Recording `car_race_20261224_150628`: the turning seen in the background of the video, against the commands sent.
+
+| What | By hand | Fitted to the run | Used |
+|---|---|---|---|
+| Command -> the wheels start to turn (with the video delay) | 0.24 s until motion was seen | 0.18 s, then the steering follows in 0.05 s | 0.18 + 0.05 s |
+| Radius left / right | 20 / 10.2 cm | about 15 / 9 cm, if the speed is right | 18 / 10.2 cm |
+| Speed at 25 / 30% | 20 / 27 cm/s | up to 28 cm/s at 28% | 23 / 30 cm/s |
+
+The turn rate is speed x curvature, so the run alone cannot tell a faster car from a sharper one.
+The values used are in between; measure again when there are more runs.
+
+The dashes there look grey and striped (ceiling lamps shining on the paint): contrast 46-60, while the
+start of a drive needed 60. That is why the car waited. A row of 7 dashes is now enough at 42.
+
 ## Pink board (measured by another team)
 
 70 x 100 cm, road 12 cm wide, one lap in the middle of the road 310 cm, one dash + gap

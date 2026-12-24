@@ -3,7 +3,7 @@
 Per frame:
   1. Find the road edges and the dashed line, and add them to a small map around the car.
      They are still known after they leave the camera's view.
-  2. Work out where the car will be when a command sent now takes effect (~0.24 s later).
+  2. Work out where the car will be when a command sent now takes effect (~0.2 s later).
   3. Try many paths this car can really drive, and steer along the best one: far from the
      edges, near the dashed line, and never farther from every edge than a road allows.
 
@@ -57,7 +57,7 @@ class EdgeDriverConfig:
     clear_cost: float = 3.0
     steer_change_cost: float = 0.0004
     motor_lag_s: float = 0.25           # how slowly speed and steering follow a command
-    steer_lag_s: float = 0.08
+    steer_lag_s: float = car.STEER_LAG_S
 
 
 class EdgeDriver:
@@ -281,24 +281,29 @@ class EdgeDriver:
         blocked = (dist < room) | (dist > 2 * self.half_width - room)
 
         x, y, h, v, k = self._x, self._y, self._h, self._v, self._k
-        sub = 0.04
-        for i in range(int(round(car.DELAY_S / sub))):    # until a command sent now takes effect
+        steps = 5
+        sub = car.DELAY_S / steps
+        for i in range(steps):                               # until a command sent now takes effect
             v, k = self._follow_command(v, k, self._command_at(t - car.DELAY_S + i * sub), sub)
             h += v * sub * k
             x, y = x + v * sub * np.sin(h), y + v * sub * np.cos(h)
 
-        X, Y, H, K = (np.array([q]) for q in (x, y, h, k))
+        f32 = np.float32                                    # twice as fast as the default, and exact enough
+        price = price.astype(f32)
+        X, Y, H, K = (np.array([q], f32) for q in (x, y, h, k))
         follow = 1 - np.exp(-c.step_m / max(v, 0.12) / c.steer_lag_s)
-        cost, hits, arc = np.zeros(1), np.zeros(1, bool), np.array([np.interp(self.wheel, WHEEL_PCT, CURVATURE)])
-        trail = np.zeros((1, 0, 2))
+        cost, hits = np.zeros(1, f32), np.zeros(1, bool)
+        arc = np.array([np.interp(self.wheel, WHEEL_PCT, CURVATURE)], f32)
+        steps_back = []                                     # per arc: end points and which chain each came from
         first = arc
         for i in range(c.arcs):
-            choices = np.linspace(CURVATURE[0] * 0.97, CURVATURE[2] * 0.97, c.arc_choices * (2 if i == 0 else 1))
+            count = c.arc_choices * (2 if i == 0 else 1)
+            choices = np.linspace(CURVATURE[0] * 0.97, CURVATURE[2] * 0.97, count, dtype=f32)
             parent, new = np.repeat(np.arange(len(X)), len(choices)), np.tile(choices, len(X))
             change = c.steer_change_cost if i == 0 else c.bend_change_cost
             cost = cost[parent] + change * (new - arc[parent]) ** 2
             X, Y, H, K, hits, arc = X[parent], Y[parent], H[parent], K[parent], hits[parent], new
-            first, trail = (new if i == 0 else first[parent]), trail[parent]
+            first = new if i == 0 else first[parent]
             for _ in range(c.arc_steps):
                 K = K + (arc - K) * follow
                 H = H + K * c.step_m
@@ -309,14 +314,21 @@ class EdgeDriver:
                     if ahead == 0.0:
                         hits = hits | blocked[cell]
                 cost += 6 * hits
-            trail = np.concatenate([trail, np.stack([X, Y], 1)[:, None]], axis=1)
             order = np.argsort(cost)
+            free = order[~hits[order]]
+            if len(free) > 300:                             # enough chains stay on the road: drop the others
+                order = free
             place = np.round(np.stack([X / c.same_m, Y / c.same_m, H / c.same_rad], 1)[order]).astype(np.int64)
             key = place @ np.array([1, 10 ** 4, 10 ** 8])
             use = order[np.sort(np.unique(key, return_index=True)[1])[: c.keep]]
-            X, Y, H, K, cost, hits, arc, first, trail = (q[use] for q in (X, Y, H, K, cost, hits, arc, first, trail))
+            X, Y, H, K, cost, hits, arc, first = (q[use] for q in (X, Y, H, K, cost, hits, arc, first))
+            steps_back.append((X, Y, parent[use]))
         best = int(np.argmin(cost))
-        dx, dy = trail[best, :, 0] - self._x, trail[best, :, 1] - self._y
+        points, at = [], best
+        for px, py, came_from in reversed(steps_back):
+            points.append((px[at], py[at]))
+            at = came_from[at]
+        dx, dy = (np.array(points[::-1]) - (self._x, self._y)).T
         sin, cos = np.sin(self._h), np.cos(self._h)
         self.path = np.stack([dx * cos - dy * sin, dx * sin + dy * cos - car.CAMERA_FORWARD_M], 1)
         return float(np.interp(first[best], CURVATURE, WHEEL_PCT)), not hits[best]

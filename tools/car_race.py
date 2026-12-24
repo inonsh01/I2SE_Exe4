@@ -9,6 +9,7 @@ Saved in recordings/: raw.mp4, overlay.mp4, run.csv, result.json.
 """
 
 import argparse
+import copy
 import csv
 import json
 import queue
@@ -83,7 +84,7 @@ class PretendCar:
 
 
 class Recorder:
-    """raw.mp4, overlay.mp4 and run.csv of one run. Writes in the background, so driving does not wait."""
+    """raw.mp4, overlay.mp4 and run.csv of one run. Draws and writes in the background, so driving does not wait."""
 
     def __init__(self, folder, size):
         folder.mkdir(parents=True)
@@ -94,17 +95,20 @@ class Recorder:
         self.file = open(folder / "run.csv", "w", newline="")
         self.csv = csv.writer(self.file)
         self.csv.writerow(["time", "frame", "wheel", "speed", "state", "laps"])
+        self.view = None                         # the newest picture with the overlay
         self.waiting = queue.Queue()
         self.thread = threading.Thread(target=self._write, daemon=True)
         self.thread.start()
 
     def _write(self):
         while (item := self.waiting.get()) is not None:
+            view = draw(*item)
+            self.view = view
             self.raw.write(item[0])
-            self.overlay.write(item[1])
+            self.overlay.write(view)
 
-    def add(self, t, raw, overlay, driver):
-        self.waiting.put((raw, overlay))
+    def add(self, t, frame, driver, cam, note):
+        self.waiting.put((frame, copy.copy(driver), cam, driver.wheel, driver.speed, note))
         self.csv.writerow([f"{t:.3f}", self.frame, f"{driver.wheel:.1f}", f"{driver.speed:.1f}",
                            driver.state, f"{driver.laps:.2f}"])
         self.frame += 1
@@ -193,14 +197,16 @@ def main():
                     car.send(wheel, speed)
                     ready = "road" in driver.used_state.debug
                     note = (f"{why}  " if why else "") + ("SPACE = start" if ready else "looking for the dashed line")
-                view = draw(frame, driver, perception.cam, wheel, speed, note)
                 if running:
-                    recorder.add(t - first_t, frame, view, driver)
+                    recorder.add(t - first_t, frame, driver, perception.cam, note)
+                    view = recorder.view
                     if time.monotonic() - started >= args.seconds:
                         stop("time is up")
                     elif driver.state == driver.STOPPED:
                         stop("lost the road")
-                if not args.headless:
+                else:
+                    view = draw(frame, driver, perception.cam, wheel, speed, note)
+                if view is not None and not args.headless:
                     cv2.imshow(WINDOW, cv2.resize(view, None, fx=1.5, fy=1.5))
             if args.headless and why:                # one run only
                 break

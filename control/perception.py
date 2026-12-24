@@ -58,6 +58,11 @@ class PerceptionConfig:
     calib_min_dashes_clear: int = 3  # ... or this many when the line is very clear (long dashes and
     calib_clear_conf: float = 0.75  #     gaps leave only 3 in view): contrast >= 2x the minimum and
                                     #     a line shape at least this good
+    # Off by default (finds tracks where there are none). For a car that a person puts on the road: a long row
+    # of dashes counts at a lower contrast too, as when lamps shine on the paint.
+    calib_many_dashes: int | None = None
+    calib_many_contrast: float = 42.0
+    calib_many_conf: float = 0.5
     calib_max_jump_m: float = 0.03  # and not jumping between frames
     calib_max_spread: float = 15.0  # the floor sample must be this uniform (Lab units)
     road_tol_min: float = 18.0      # Lab color distance
@@ -741,6 +746,8 @@ class Perception:
                 if n_in >= c.calib_min_dashes:
                     need = c.calib_min_conf_strong if contrast >= 2 * c.calib_min_contrast else c.calib_min_conf
                     ok = contrast >= c.calib_min_contrast and cand_det["conf_shape"] >= need
+                    ok = ok or (c.calib_many_dashes is not None and n_in >= c.calib_many_dashes and contrast >= c.calib_many_contrast
+                                and cand_det["conf_shape"] >= c.calib_many_conf)
                 else:
                     ok = contrast >= 2 * c.calib_min_contrast and cand_det["conf_shape"] >= c.calib_clear_conf
             pr = cand_det["path"] if cand_det is not None else None

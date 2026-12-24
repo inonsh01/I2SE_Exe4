@@ -34,13 +34,12 @@ Simulated car with the measured size, camera, steering, speed and delay. Speed 2
 
 | Board | Runs | Result |
 |---|---|---|
-| Pink board, first lap (16 s) | 12 noise conditions | 10 without leaving the road |
-| 6 random boards the car can physically drive (24 s) | 1 each | 6 without leaving the road, body at least 1.2 cm from the edges |
+| Pink board, first lap (16 s) | 12 noise conditions | 12 without leaving the road |
+| 6 random boards the car can physically drive (24 s) | 1 each | 6 without leaving the road, body at least 0.9 cm from the edges |
 
-An off-track counts the middle of the car. The weak spot is the pink board's sharp left bend
-(about 1.6 m into the lap): the car's left radius (20 cm) leaves about 1 cm there. An earlier version left the
-road more often when the simulated car differed from the measurements (15% faster, 7% less steering,
-0.05 s later, or every second frame lost).
+An off-track counts the middle of the car. The weak spot is the pink board's sharp left bend (about
+1.6 m into the lap). With a simulated car that differs from its numbers (34 s, one run each): 15% faster or
+20% sharper to the left - no exit; 7% less steering, 0.05 s later, or every second frame lost - 2 exits.
 
 ## 2. Simulator benchmark
 

@@ -39,7 +39,7 @@ def real_vehicle() -> VehicleParams:
         return float(np.degrees(np.arctan(real_car.WHEELBASE_M * curvature)))
 
     return VehicleParams(
-        wheelbase_m=real_car.WHEELBASE_M, latency_s=real_car.DELAY_S,
+        wheelbase_m=real_car.WHEELBASE_M, latency_s=real_car.DELAY_S, steer_tau_s=real_car.STEER_LAG_S,
         steer_deg=(angle(-1 / real_car.RADIUS_LEFT_M), angle(real_car.STRAIGHT_CURVATURE),
                    angle(1 / real_car.RADIUS_RIGHT_M)),
         speed_points=(real_car.SPEED_PCT, real_car.SPEED_MPS))
