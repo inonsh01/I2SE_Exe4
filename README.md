@@ -5,6 +5,8 @@
 
 ---
 
+**Continuing the work on the real car? Start with [docs/HANDOFF.md](docs/HANDOFF.md).**
+
 ## 1. Problem Statement
 
 A small RC car carries a WiFi FPV camera on its roof and streams live video of
@@ -117,6 +119,11 @@ Autonomous race in the simulator (perception + controller, no human in the loop)
 python tools/race_sim.py                                     # 60 s race with a window
 python tools/race_sim.py --oracle                            # controller alone, with perfect perception
 python tools/race_sim.py --car-profile recordings/car.json   # learn the car, keep it for the next race
+
+# The real car (join its WiFi first). SPACE = start / emergency stop, Q = quit
+python tools/car_race.py                                     # one minute, live view, recorded
+python tools/car_race.py --no-drive                          # only look: sends nothing to the car
+python tools/car_race.py --sim                               # try it on the simulated pink board
 ```
 
 Tests and benchmark ([testing strategy](docs/testing.md)):

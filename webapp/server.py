@@ -29,9 +29,10 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sim.camera import CameraParams  # noqa: E402
+from sim.camera import CameraParams, real_camera  # noqa: E402
 from sim.simulator import SimCar, Simulator  # noqa: E402
 from sim.track import make_track  # noqa: E402
+from sim.vehicle import real_vehicle  # noqa: E402
 from webapp.session import RaceSession, SessionConfig  # noqa: E402
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -39,13 +40,16 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 # Simulator tracks the page can choose from: id -> (label, preset, style, seed).
 TRACKS = {"oval": ("Oval · white board", "oval_s", "white_board", 0),
           "snake": ("Snake · dark mat", "snake", "dark_mat", 0)}
+TRACKS["pink"] = ("Pink board · real car", "pink_board", "pink_board", 0)
 TRACKS.update({f"random{i}": (f"Random {i}", "random", "random", i) for i in range(1, 11)})
 
 
 def sim_car_maker(preset: str, style: str, seed: int):
     """A function that builds a fresh simulator race on this track."""
     def make_car():
-        sim = Simulator(make_track(preset, style, seed=seed), CameraParams(), seed=seed)
+        real = preset == "pink_board"                # the other tracks were made for the first guess of the car
+        sim = Simulator(make_track(preset, style, seed=seed), real_camera() if real else CameraParams(),
+                        vehicle=real_vehicle() if real else None, seed=seed)
         return SimCar(sim, realtime=True)
     return make_car
 
