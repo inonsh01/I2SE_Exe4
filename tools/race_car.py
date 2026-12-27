@@ -412,7 +412,9 @@ def start_web(port: int, tracks: dict, course: str):
     server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(board))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    print(f"Web app - open on the phone:  http://{local_ip()}:{port}   (this computer: http://localhost:{port})")
+    ip = local_ip(CAR_ADDRESS[0])                   # this computer on the car's WiFi
+    print(f"Web app - open on the phone (on the car's WiFi too):  http://{ip}:{port}   "
+          f"(this computer: http://localhost:{port})")
     return board
 
 
@@ -424,6 +426,9 @@ def text(img, s, org, scale, color):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--max-speed", type=float, default=25.0, help="Speed %% cap (default 25)")
+    ap.add_argument("--turn-in", type=float, default=0.0, metavar="CM",
+                    help="sharp right corners: full right when the corner is this close plus the distance "
+                         "driven during the car's delay (try 7; 0 = off, control/controller.py corner_lead_m)")
     ap.add_argument("--first-lap-speed", type=float, default=MIN_MOVE + 1,
                     help="Speed %% cap for the first lap (default: just above the slowest the car moves; "
                          "0 = the same as --max-speed)")
@@ -470,6 +475,7 @@ def main():
                                                       half_width_m=HALF_WIDTH_M), mapping=args.map)
     driver.perc.cfg.view_edge_unknown = args.open_view_edge
     driver.first_lap_speed = args.first_lap_speed or None
+    driver.ctrl.cfg.corner_lead_m = args.turn_in / 100
     if driver.ctrl.memory is not None:
         driver.ctrl.memory.cfg.race_line = args.race_line
 

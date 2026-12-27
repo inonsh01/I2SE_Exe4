@@ -28,7 +28,7 @@ import numpy as np
 
 from .car_model import CarLearner, CarProfile
 from .perception import TrackState
-from .planner import Planner, PlannerConfig
+from .planner import Planner, PlannerConfig, curvature_along
 from .track_memory import TrackMemory
 
 
@@ -87,6 +87,17 @@ class ControllerConfig:
     deepen_trust: float = 0.0
     # Off-track right after locking into a bend: turn back that way (the track direction seen
     # before the corner pointed the other way - 20261227_204052 steered off, away from the road).
+    # Corner turn-in: a corner of the dashed line sharper than the car can turn, closer than
+    # corner_lead_m + the distance driven during the car's delay: full lock that way now. The
+    # steering aims ~18 cm ahead, at a point still on the straight before the corner, so it turned
+    # in ~0.2 s late and ran off the outside (20261227_204052: corner first seen 20 cm ahead,
+    # full right only once it was 0-2 cm ahead). 0 = off.
+    corner_lead_m: float = 0.0
+    corner_sides: str = "right"         # "right", "left" or "both": the left turns ~18 cm wide, and
+                                        # an early full left cut the inside of left corners (simulator)
+    corner_min_turn_deg: float = 35.0   # the sharp part must turn at least this much (not a wiggle)
+    corner_hold_frames: int = 10        # after a lock, no lock the other way for this long (S-bends:
+                                        # the guide's curvature flipped side frame to frame)
     offtrack_from_bend: bool = True     # (simulator, 4 photo courses: the same laps and off-tracks)
     tight_curv: float = 6.0             # a bend this sharp ahead (1/m; radius < 17 cm) ...
     tight_speed: float = 0.0            # ... caps the speed here before it (Speed %; 0 = off)
@@ -166,6 +177,8 @@ class Controller:
         self._track_head = 0.0     # direction the track was going, relative to the car (rad, + = right)
         self.debug: dict = {}
         self.used_state: TrackState | None = None   # the state the last command was based on
+        self.corner_lock = False   # this frame's steering is a corner turn-in
+        self._corner_side, self._corner_age = 0.0, 999
 
     def _wheel_for_point(self, x: float, y: float) -> float:
         """Pure Pursuit: Wheel % that drives the rear axle on an arc through (x, y)."""
@@ -249,6 +262,33 @@ class Controller:
             return False
         return float(st.drivable[rows, cols][seen].mean()) >= c.offtrack_nose_frac
 
+    def _corner_turn_in(self, guide: np.ndarray) -> float | None:
+        """Full lock (100 / 0) if a corner of the guide line sharper than the car can turn is
+        close enough that the turn must start now; else None."""
+        c, pc = self.cfg, self.planner.cfg
+        if len(guide) < 4:
+            return None
+        k = curvature_along(guide, 0.04)
+        sharp = np.abs(k) > self.planner.k_limit(k)
+        if not sharp.any():
+            return None
+        i = int(np.argmax(sharp))
+        side = float(np.sign(k[i]))
+        if c.corner_sides != "both" and side != (1.0 if c.corner_sides == "right" else -1.0):
+            return None
+        seg = np.hypot(*np.diff(guide, axis=0).T)
+        j = i
+        while j < len(k) - 1 and np.sign(k[j]) == side and abs(k[j]) > 0.5 * self.planner.k_limit(k[j]):
+            j += 1                                                     # the whole bend from there
+        turn = float(np.sum(np.abs(k[i:j]) * seg[i:j])) if j > i else 0.0
+        if np.degrees(turn) < c.corner_min_turn_deg:
+            return None
+        v = max(self.speed, 0.0) / pc.speed_pct_per_mps               # m/s
+        dist = float(np.hypot(*guide[i]))                              # from the camera
+        if dist > c.corner_lead_m + v * pc.lag_s:
+            return None
+        return 100.0 if side > 0 else 0.0
+
     def _follow(self, st: TrackState, pts: np.ndarray, conf: float, cap: float):
         """Plan along a guide line (dashed line or road middle) and drive the plan."""
         c = self.cfg
@@ -297,6 +337,14 @@ class Controller:
                 new_wheel = 50 + c.curv_ff * (ff - 50) + (1 - c.curv_ff) * (new_wheel - 50)
         # Trust a weak measurement less: move only part of the way toward its steering.
         trust = float(np.clip(conf / c.conf_full, 0.3, 1.0))
+        self.corner_lock = False
+        self._corner_age += 1
+        if c.corner_lead_m > 0 and (conf >= c.slow_conf or self._corner_age <= 1):
+            lock = self._corner_turn_in(plan.guide)
+            side = 1.0 if lock is not None and lock > 50 else -1.0
+            if lock is not None and (side == self._corner_side or self._corner_age > c.corner_hold_frames):
+                new_wheel, trust, self.corner_lock = lock, 1.0, True
+                self._corner_side, self._corner_age = side, 0
         if c.deepen_trust > 0 and (new_wheel - 50) * (self.wheel - 50) > 0 and abs(new_wheel - 50) > abs(self.wheel - 50):
             trust = max(trust, c.deepen_trust)
         self.wheel += trust * (new_wheel - self.wheel)
@@ -348,6 +396,7 @@ class Controller:
 
     def _step(self, st: TrackState, racing: bool) -> tuple[float, float]:
         c = self.cfg
+        self.corner_lock = False
         if not racing:
             self.state = self.STOPPED
             self.wheel, self.speed = 50.0, 0.0

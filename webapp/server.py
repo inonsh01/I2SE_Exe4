@@ -136,11 +136,12 @@ def make_handler(session: RaceSession):
     return Handler
 
 
-def local_ip() -> str:
-    """This computer's address on the local network (for the phone)."""
+def local_ip(toward: str = "10.255.255.255") -> str:
+    """This computer's address on the local network (for the phone). toward: an address on
+    that network (the car's, on the car's WiFi: it has no internet, so the default is no use)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        s.connect(("10.255.255.255", 1))             # no packet is sent; picks the LAN interface
+        s.connect((toward, 1))                       # no packet is sent; picks the interface
         return s.getsockname()[0]
     except OSError:
         return "127.0.0.1"
