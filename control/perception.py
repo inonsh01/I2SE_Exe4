@@ -63,6 +63,8 @@ class PerceptionConfig:
     road_tol_min: float = 18.0      # Lab color distance
     road_tol_max: float = 45.0
     road_l_weight: float = 0.5      # brightness counts less than color (shadows, vignetting)
+    view_edge_unknown: bool = False  # True: the edge of the camera's view is not a road edge
+                                     # (real car: a "fake border"; worse in the simulator)
     road_adapt_rate: float = 0.02
     recalib_after: int = 40         # frames without a dash line before new road models are tried
     # Markings: local contrast against the surroundings (0-255 brightness units).
@@ -1034,7 +1036,10 @@ class Perception:
         # detection is strict (alternating black/white squares, near the car only),
         # because a false one would turn floor into road.
         k_m = 2 * int(round(c.car_half_width_m / c.bev_res_m)) + 1
-        drv = cv2.erode(region.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_m, k_m))).astype(bool)
+        # Out of view is unknown, not an edge: the edge of the camera's view must not shrink
+        # the road like a border does ("fake border" when no real border is in sight).
+        drv = cv2.erode((region | (~self.valid if c.view_edge_unknown else False)).astype(np.uint8),
+                        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_m, k_m))).astype(bool) & self.valid
         return TrackState(
             drivable=drv, bev_valid=self.valid, bev_grid=(float(self.xs[0]), float(self.ys[0]), c.bev_res_m),
             path=None if path_res is None else path_res["path"].copy(),

@@ -41,6 +41,7 @@ class TrackMemoryConfig:
     # Racing line for the whole lap, once the map is known (lap 3 on):
     race_step_m: float = 0.05           # resolution of the racing line
     race_smooth: float = 1e-4           # keeps the line from wiggling where it is free
+    race_line: bool = True              # False: never cut bends from the map (drive the guide line)
 
 
 class TrackMemory:
@@ -62,6 +63,7 @@ class TrackMemory:
         self._off: set[int] = set()
         self._near_line = False
         self._cand = None               # length of the last lap, until two laps agree
+        self._loaded = False            # the map came from a saved course map
         self.race_off = None            # racing line: offset from the road middle per bin (m, + = right)
         self.race_curv = None           # its curvature per bin (1/m)
         # A course map from a photo: the lap does not start where the car does - the car finds
@@ -87,7 +89,7 @@ class TrackMemory:
         self._th += dtheta
         self._rec_s.append(self.s)
         self._rec_th.append(self._th)
-        if self.length is not None:
+        if self.lap >= 1:                   # lap 1 too: its trouble spots count from lap 2 on
             seg = int(self.s / c.seg_m)
             if trouble:
                 self._trouble.add(seg)
@@ -122,21 +124,13 @@ class TrackMemory:
         self._rec_s, self._rec_th = self._rec_s[:i], self._rec_th[:i]
         if self.lap >= 1 and len(self._rec_s) > 20:
             s, th = np.array(self._rec_s), np.array(self._rec_th)
-            if self.length is None and self._cand is not None and abs(s[-1] / self._cand[0] - 1) <= c.lap_tol:
-                self._cand = None                   # two laps agree: build the map from this one
-                self.length = float(s[-1])
-                n = int(np.ceil(self.length / c.bin_m)) + 1
-                grid = np.arange(n) * c.bin_m
-                th_g = np.interp(grid, s, th)
-                w = max(1, int(round(c.curv_window_m / c.bin_m)))
-                k = np.zeros(n)
-                k[w:-w] = (th_g[2 * w:] - th_g[:-2 * w]) / (2 * w * c.bin_m)
-                k[:w], k[-w:] = k[w], k[-w - 1]
-                self.curv = k
-                self.grip = np.ones(int(np.ceil(self.length / c.seg_m)) + 1)
-            elif self.length is None:               # first full lap: remember, wait for a second
-                self._cand = (float(s[-1]),)
+            if self.length is None or (self._cand is not None and abs(s[-1] / self._cand[0] - 1) > c.lap_tol):
+                # First full lap: the map from it, used from lap 2 on (the stretches where it had
+                # trouble are slower). Lap 2 checks it: a lap of another length rebuilds it.
+                self._cand = (float(s[-1]),) if self.length is None else None
+                self._build(s, th)
             else:                                   # a later lap: update the grip per stretch
+                self._cand = None
                 for i in range(len(self.grip)):
                     if i in self._off:
                         self.grip[i] *= c.grip_off
@@ -150,6 +144,26 @@ class TrackMemory:
         self._rec_s, self._rec_th = [x - cut for x in carry_s], [x - th_cut for x in carry_th]
         self._trouble, self._off = set(), set()
         self.sure = self.length is not None
+
+    def _build(self, s: np.ndarray, th: np.ndarray):
+        """The lap map from one lap's distance and turn, with its trouble spots slower."""
+        c = self.cfg
+        self.length = float(s[-1])
+        n = int(np.ceil(self.length / c.bin_m)) + 1
+        grid = np.arange(n) * c.bin_m
+        th_g = np.interp(grid, s, th)
+        w = max(1, int(round(c.curv_window_m / c.bin_m)))
+        k = np.zeros(n)
+        k[w:-w] = (th_g[2 * w:] - th_g[:-2 * w]) / (2 * w * c.bin_m)
+        k[:w], k[-w:] = k[w], k[-w - 1]
+        self.curv = k
+        self.grip = np.ones(int(np.ceil(self.length / c.seg_m)) + 1)
+        for i in range(len(self.grip)):
+            if i in self._off:
+                self.grip[i] *= c.grip_off
+            elif i in self._trouble:
+                self.grip[i] *= c.grip_down
+        self.race_off = self.race_curv = None       # a new map: plan its racing line again
 
     def _check(self):
         """Does the bend we are driving match the map here? If not, we are lost on it."""
@@ -190,6 +204,7 @@ class TrackMemory:
         self._cand = None
         self.race_off = self.race_curv = None
         self.lap, self.sure = 0, False          # known from the first pass of the start point
+        self._loaded = True
 
     def load_fixed_map(self, course_map: dict, at_start: bool = True):
         """A course map from a photo. at_start: the car starts at the map's start point
@@ -378,7 +393,9 @@ class TrackMemory:
         self.race_curv = np.interp(bins, np.append(s, self.length), np.append(kr, kr[0]))
 
     def race_ready(self) -> bool:
-        return self.known() and self.race_off is not None
+        # The racing line cuts the bends: only on a map two laps agree on (lap 3 on), or a saved one.
+        return (self.cfg.race_line and self.known() and self.race_off is not None
+                and (self.fixed or self._loaded or self.lap >= 3))
 
     def race_offset_ahead(self, d: np.ndarray) -> np.ndarray:
         """Racing-line offset (m, + = right of the road middle) at these distances ahead."""

@@ -23,14 +23,22 @@ def drive(mem, laps, trouble_at=None, false_line_at=None):
     mem._test_s = s
 
 
-def test_map_needs_two_agreeing_laps_then_knows_the_bends():
+def test_map_from_the_first_lap_knows_the_bends_on_lap_2():
     mem = TrackMemory()
-    drive(mem, 1.5)
-    assert not mem.known()                         # one lap is not enough
-    drive(mem, 1.6)
+    drive(mem, 0.9)
+    assert not mem.known()                         # the first lap is not over yet
+    drive(mem, 0.6)
     assert mem.known() and abs(mem.length - LAP) < 0.1
     k = mem.curv_at(np.arange(0, LAP, 0.1))
     assert k[13] > 3 and abs(k[30]) < 0.5          # the bend is where it was driven
+    assert not mem.race_ready()                    # cutting bends waits for a second lap
+
+
+def test_lap_1_trouble_slows_lap_2_there():
+    mem = TrackMemory()
+    drive(mem, 1.05, trouble_at=1.3)
+    g = mem.grip_at(np.array([1.3 - mem.s, 3.0 - mem.s]))
+    assert g[0] < 1.0 and g[1] == 1.0
 
 
 def test_false_start_line_mid_lap_is_ignored():

@@ -361,6 +361,10 @@ def text(img, s, org, scale, color):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--max-speed", type=float, default=25.0, help="Speed %% cap (default 25)")
+    ap.add_argument("--race-line", action="store_true",
+                    help="From lap 3, cut the bends on the learned map (off: always the dotted line)")
+    ap.add_argument("--open-view-edge", action="store_true",
+                    help="The edge of the camera's view is not a border (try against a 'fake border')")
     ap.add_argument("--course", default="0", help="known course 1-5 (courses/courses.json), 0 = unknown")
     ap.add_argument("--dir", choices=("cw", "ccw"), default="cw",
                     help="which way round the course is driven (clockwise suits this car: it turns "
@@ -396,6 +400,9 @@ def main():
     driver = Driver(args.max_speed, args.cam_height, args.car_profile, camera=REAL_CAMERA, min_move=MIN_MOVE,
                     start_car=MEASURED_CAR, size=dict(wheelbase_m=WHEELBASE_M, camera_forward_m=CAMERA_FORWARD_M,
                                                       half_width_m=HALF_WIDTH_M), mapping=args.map)
+    driver.perc.cfg.view_edge_unknown = args.open_view_edge
+    if driver.ctrl.memory is not None:
+        driver.ctrl.memory.cfg.race_line = args.race_line
 
     def pick_course_map():
         """The course's map from its photo for racing, and what earlier runs learned on it."""
