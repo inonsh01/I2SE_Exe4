@@ -60,3 +60,16 @@ def test_memory_gives_the_distance_past_a_late_start_line_to_the_next_lap():
     assert mem.lap == 2
     assert np.isclose(mem.s, 0.32, atol=1e-6)
     assert np.isclose(mem._rec_s[-1], 0.32, atol=1e-6) and np.isclose(mem._rec_th[-1], 0.16, atol=0.011)
+
+
+def test_turn_running_ahead_of_the_distance_still_ends_the_lap():
+    """Lap 2 on the real car: the turn measured ran 35% ahead, so the turn window (at ~0.74
+    of the lap) and the distance window (0.85-1.15) never met. The lap ends on distance."""
+    sp = StartPoint()
+    sp.start(view(0))
+    ends = drive(sp, 1.1, start=1)
+    for i in range(221, 221 + 300):
+        if sp.update(view(i), STEP, 1.35 * 2 * np.pi / LAP_FRAMES, t=i / 25):
+            ends.append((round(sp.t_at_start * 25), sp.how))
+    assert [i for i, _ in ends] == [200, 400]
+    assert ends[1][1] == "view"

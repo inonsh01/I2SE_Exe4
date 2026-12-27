@@ -83,13 +83,13 @@ def test_laps_without_a_start_line_in_the_simulator():
 
 
 def test_left_turns_get_the_whole_steering_range():
-    from race_car import LEFT_REACH, to_car_wheel
-    from car.commands import STEER_REACH, build_packet
+    from race_car import LEFT_REACH, RIGHT_REACH, to_car_wheel
+    from car.commands import build_packet
     byte = lambda w: build_packet(to_car_wheel(w), 0, reach=LEFT_REACH)[9]
     assert byte(50) == 0x80                                    # straight stays straight
     assert byte(0) == 0x80 - LEFT_REACH                        # full left: the strongest the car takes
-    assert byte(100) == 0x80 + STEER_REACH                     # full right: as before
-    assert byte(75) == build_packet(75, 0)[9]                  # the right side is unchanged
+    assert abs(byte(100) - (0x80 + RIGHT_REACH)) <= 1          # full right: 0x60 (tighter than 0x40, as 0x7F)
+    assert abs(byte(75) - (0x80 + RIGHT_REACH // 2)) <= 1      # and in proportion in between
 
 
 def test_courses_list_and_speed_cap(tmp_path):
@@ -128,3 +128,13 @@ def test_the_first_lap_is_slower():
     d._restart()                                   # put down again: a first lap again
     d.crossings.append(40.0)
     assert d.in_first_lap
+
+
+def test_race_clock_ends_after_the_laps():
+    from race_car import race_clock
+    assert race_clock([], None, 5.0, 3) == (0.0, None, False)            # not on a lap yet
+    total, cur, done = race_clock([13.0, 9.5], 30.0, 34.0, 3)            # lap 3 running for 4 s
+    assert (round(total, 2), round(cur, 2), done) == (26.5, 4.0, False)
+    assert race_clock([13.0, 9.5, 9.0], 31.5, 40.0, 3) == (31.5, None, True)   # done: the clock stops
+    assert race_clock([13.0, 9.5, 9.0, 8.0], 39.5, 41.0, 3)[0] == 31.5        # only the first 3 count
+    assert not race_clock([1.0] * 10, 0.0, 1.0, 0)[2]                    # 0: no end

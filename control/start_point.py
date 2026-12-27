@@ -12,7 +12,11 @@ The car remembers what its camera saw where it started. A lap ends when both:
 Turning alone cannot say where on a straight the car is (the heading does not change
 there); the view alone could match a similar spot elsewhere. Together they are reliable.
 If no frame in the window looks like the start, the lap ends where the turn was closest
-to 360 degrees ("turn"), so laps keep being counted.
+to 360 degrees ("turn"), so laps keep being counted. If the two never agree (the measured
+turn ran ahead of the distance: lap 3 of recordings/race_car_20261227_203616 had turned 444
+degrees by 2.9 m of a 3.4 m lap, and no lap was ever counted again), the lap ends on the
+distance alone: at the frame most like the start within it ("view"), else at one last lap's
+length ("length"). Such a lap does not change the turn expected next.
 
 The lap ends when the window does (the best frame is only known then); since_m says
 how far the car has already driven past the start point, and that distance and turn
@@ -101,6 +105,11 @@ class StartPoint:
             past = abs(self.th) > turn or (self.lap_m is not None and self.s > self.lap_m)
             if self._closest is not None and past:                       # left the window: end the lap
                 return self._end_lap()
+            if self.lap_m is not None:                                   # turn and distance disagree
+                if in_len:
+                    self._len_candidate(frame, t)
+                elif self._closest is None and self._alt_closest is not None and self.s > self.lap_m:
+                    return self._end_lap(by_length=True)                 # past the distance window
             return False
         if self._closest is None or off < self._closest[0]:
             self._closest = (off, self.s, self.th, t)
@@ -110,14 +119,29 @@ class StartPoint:
             self._best = (m, self.s, self.th, t)
         return False
 
-    def _end_lap(self) -> bool:
-        if self._best is not None:
-            _, s, th, self.t_at_start = self._best
+    def _len_candidate(self, frame, t):
+        """Inside the distance window only: remember the best view and the frame closest to
+        one lap's length, in case the turn window never comes."""
+        c = self.cfg
+        off = abs(self.s / self.lap_m - 1)
+        if self._alt_closest is None or off < self._alt_closest[0]:
+            self._alt_closest = (off, self.s, self.th, t)
+        m = match(thumb(frame, c), self.ref, c.max_shift_px)
+        self.last_match = m
+        if m >= c.min_match and (self._alt_best is None or m > self._alt_best[0]):
+            self._alt_best = (m, self.s, self.th, t)
+
+    def _end_lap(self, by_length: bool = False) -> bool:
+        best, closest = (self._alt_best, self._alt_closest) if by_length else (self._best, self._closest)
+        if best is not None:
+            _, s, th, self.t_at_start = best
             self.how = "view"
         else:
-            _, s, th, self.t_at_start = self._closest
-            self.how = "turn"
-        self.lap_m, self.lap_turn = s, abs(th)
+            _, s, th, self.t_at_start = closest
+            self.how = "length" if by_length else "turn"
+        self.lap_m = s
+        if not by_length:
+            self.lap_turn = abs(th)
         self.since_m = self.s - s    # what was driven after the start point counts for the next lap
         self.s -= s
         self.th -= th
@@ -126,3 +150,4 @@ class StartPoint:
 
     def _reset_window(self):
         self._best, self._closest = None, None
+        self._alt_best, self._alt_closest = None, None

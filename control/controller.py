@@ -76,6 +76,18 @@ class ControllerConfig:
     head_slow_deg: float = 20.0
     lost_lock_from: float = 20.0        # lost the line while steering more than this off straight:
                                         # full lock that way (the bend is at least that tight); 0 = off
+    # ...the way the car was steering on the line, not a brief road-middle guess between: in a
+    # sharp right corner one ROAD frame from the edge fits steered left (26%) and the lock went
+    # full LEFT, off the board (recordings/race_car_20261227_202427, frame 62).
+    lost_lock_road_frames: int = 3
+    # Turning further into a bend the way it already turns: at least this much trust in a weak
+    # line (the line fades in a sharp corner just as the car must turn in; at 0.3 trust the
+    # wheel took ~0.4 s to reach full lock and the car ran wide - 20261227_204052). 0 = off:
+    # in the simulator (4 photo courses) 1.0 gave 68 off-tracks against 52, 0.7 gave 59.
+    deepen_trust: float = 0.0
+    # Off-track right after locking into a bend: turn back that way (the track direction seen
+    # before the corner pointed the other way - 20261227_204052 steered off, away from the road).
+    offtrack_from_bend: bool = True     # (simulator, 4 photo courses: the same laps and off-tracks)
     tight_curv: float = 6.0             # a bend this sharp ahead (1/m; radius < 17 cm) ...
     tight_speed: float = 0.0            # ... caps the speed here before it (Speed %; 0 = off)
     lost_speed: float = 25.0            # first frames of LOST
@@ -149,6 +161,8 @@ class Controller:
         self._wait = 0
         self._lost = 0             # frames in LOST
         self._last_side = 0.0      # where the line was last seen: +1 right, -1 left
+        self._bend_wheel = 50.0    # the steering when last on the line (NORMAL) or locked (LOST)
+        self._road_run = 0         # frames in a row in ROAD
         self._track_head = 0.0     # direction the track was going, relative to the car (rad, + = right)
         self.debug: dict = {}
         self.used_state: TrackState | None = None   # the state the last command was based on
@@ -283,6 +297,8 @@ class Controller:
                 new_wheel = 50 + c.curv_ff * (ff - 50) + (1 - c.curv_ff) * (new_wheel - 50)
         # Trust a weak measurement less: move only part of the way toward its steering.
         trust = float(np.clip(conf / c.conf_full, 0.3, 1.0))
+        if c.deepen_trust > 0 and (new_wheel - 50) * (self.wheel - 50) > 0 and abs(new_wheel - 50) > abs(self.wheel - 50):
+            trust = max(trust, c.deepen_trust)
         self.wheel += trust * (new_wheel - self.wheel)
         # Remember where the guide was and where the track was going (for recovery).
         rng = np.hypot(pts[:, 0], pts[:, 1])
@@ -337,6 +353,7 @@ class Controller:
             self.wheel, self.speed = 50.0, 0.0
             self.used_state = st
             self._locked, self._lock_count, self._wait = False, 0, 0
+            self._bend_wheel, self._road_run = 50.0, 0
             return self.wheel, self.speed
         self.used_state = st
 
@@ -380,6 +397,7 @@ class Controller:
         if not line_ok or off or st.line_source == "edges":
             road = self.planner.road_guide(st)
             if road is not None:
+                self._road_run = self._road_run + 1 if self.state == self.ROAD else 1
                 self.state = self.ROAD
                 self._no_road, self._lost = 0, 0
                 # A course without a center line: the road middle IS the line, at full plan
@@ -397,7 +415,9 @@ class Controller:
             # Turn toward the direction the track was GOING when it was lost (not just
             # the side the line was on): that keeps the car driving the same way round
             # instead of finding the track again facing backwards.
-            if abs(self._track_head) > np.radians(10):
+            if c.offtrack_from_bend and abs(self._bend_wheel - 50) > c.lost_lock_from:
+                side = float(np.sign(self._bend_wheel - 50))      # the bend it was locked into
+            elif abs(self._track_head) > np.radians(10):
                 side = float(np.sign(self._track_head))
             else:
                 side = self._last_side or 1.0
@@ -410,8 +430,12 @@ class Controller:
         # A line guessed from the edge fits (no road guide either) is not followed as a
         # line: in a bend it points the wrong way. Crawl on as when lost.
         if (not st.has_line() or st.line_conf < c.lost_conf or st.line_source in ("hold", "edges")):
-            if c.lost_lock_from > 0 and self.state != self.LOST and abs(self.wheel - 50) > c.lost_lock_from:
-                self.wheel = 100.0 if self.wheel > 50 else 0.0   # lost in a bend: full lock that way
+            ref = self.wheel
+            if self.state == self.ROAD and self._road_run <= c.lost_lock_road_frames:
+                ref = self._bend_wheel                          # a brief road guess: not the bend's way
+            if c.lost_lock_from > 0 and self.state != self.LOST and abs(ref - 50) > c.lost_lock_from:
+                self.wheel = 100.0 if ref > 50 else 0.0         # lost in a bend: full lock that way
+            self._bend_wheel = self.wheel
             self.state = self.LOST
             self._lost += 1
             cap = c.lost_speed if self._lost < c.lost_crawl_frames else c.crawl_speed
@@ -426,4 +450,5 @@ class Controller:
             # Weak line, or one guessed from the road edges: slow.
             cap = c.slow_speed
         self._follow(st, pts, conf=st.line_conf, cap=cap)
+        self._bend_wheel = self.wheel
         return self.wheel, self.speed

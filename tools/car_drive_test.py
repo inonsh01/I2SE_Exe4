@@ -130,17 +130,24 @@ def turn_runs(run, speed):
 
 
 def side_runs(run, car, side):
-    """Half circles at full steering to one side: twice with the normal steering limit, then
-    two stronger ones (does a stronger steering byte turn the car tighter?)."""
+    """Half circles at full steering to one side: twice with the normal steering limit, two
+    stronger ones (does a stronger steering byte turn the car tighter?), then the strongest at a
+    slower and a faster speed (by hand, slowly, the car turned tighter than while driving).
+    No measuring: each run drives 3 s and the turn rate comes from the video. At one speed a
+    faster turn is a tighter one; the radius uses the filmed 24 cm/s at 25% (2026-12-24)."""
     wheel = 0 if side == "left" else 100
-    for number, reach in enumerate((0x40, 0x40, 0x60, 0x7F), 1):
-        print(f"\n{side.upper()} {number} of 4, steering strength {reach} (normal is 64). Mark where the rear wheels stand.")
-        print("Press Enter again when the car faces backwards, or if the steering buzzes or grinds.")
+    runs = ((0x40, 25), (0x40, 25), (0x60, 25), (0x7F, 25), (0x7F, 22), (0x7F, 30))
+    for number, (reach, speed) in enumerate(runs, 1):
+        print(f"\n{side.upper()} {number} of {len(runs)}, steering strength {reach} (normal is 64), speed {speed}%.")
+        print("The car circles for 3 s and stops by itself. Press Enter to stop it early (edge, buzzing).")
         car.steer_reach = reach
-        r = run(f"{side}_{number}", wheel, 25, 8)
+        r = run(f"{side}_{number}", wheel, speed, 3)
         r["steer_reach"] = reach
-        r["distance_cm"] = ask_number("How many cm from the mark to the rear wheels now?")
-        add_radius(r)
+        r["deg_per_s"] = round(abs(r["turned_deg"]) / r["seconds"], 1) if r["seconds"] > 0.3 else None
+        if r["deg_per_s"] and speed == 25:
+            r["radius_cm"] = round(24.0 / np.radians(r["deg_per_s"]), 1)
+        print(f"Turned {r['turned_deg']} deg in {r['seconds']} s = {r['deg_per_s']} deg/s"
+              + (f", radius about {r['radius_cm']} cm" if r.get("radius_cm") else ""))
 
 
 def main():

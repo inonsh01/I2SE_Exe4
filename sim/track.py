@@ -189,6 +189,22 @@ BOARD_PIECES = [("S", 0.665), ("L90", 0.14), ("S", 0.36), ("L180", 0.31), ("S", 
                 ("S", 0.355), ("L90", 0.14)]
 
 
+def _photo_points(preset: str):
+    """'photo2' / 'photo2_rev': a real course as drawn from its photo (courses/2_photo_map.json,
+    tools/course_from_photo.py): its road middle and width, clockwise ('_rev': the other way).
+    The car starts where the photo map starts (the start line, or the longest straight)."""
+    import json
+    from pathlib import Path
+    course = preset[len("photo"):].split("_")[0]
+    path = Path(__file__).resolve().parents[1] / "courses" / f"{course}_photo_map.json"
+    m = json.loads(path.read_text())
+    xy = np.asarray(m["xy"], float)
+    xy = xy - xy.min(axis=0) + 0.25                      # floor around the board
+    if preset.endswith("_rev"):
+        xy = np.vstack([xy[:1], xy[:0:-1]])              # the same start, driven the other way
+    return [tuple(p) for p in xy], float(m.get("road_width_m", 0.114))
+
+
 def _pieces_points(pieces, reverse=False, step_m=0.01) -> list:
     """Straights and arcs -> centerline points (closed: the small measuring error is spread
     along the lap). reverse: the same board driven the other way round."""
@@ -344,7 +360,8 @@ def render_topdown(centerline_m: np.ndarray, road_width_m: float, style: TrackSt
 def make_track(preset: str = "oval_s", style: str | TrackStyle = "white_board",
                px_per_m: float = 800.0, seed: int | None = None) -> Track:
     """Build a track from a preset shape ('oval_s', 'snake', 'random', 'board' = the pink
-    board as measured, 'board_rev' = driven the other way round) and a style
+    board as measured, 'board_rev' = driven the other way round, 'photo2' = course 2 from its
+    photo, 'photo2_rev' the other way) and a style
     ('dark_mat', 'white_board', 'random', 'course' (any course, see random_course_style)
     or a TrackStyle)."""
     rng = np.random.default_rng(seed)
@@ -352,6 +369,8 @@ def make_track(preset: str = "oval_s", style: str | TrackStyle = "white_board",
         points, road_width = _random_points(rng), float(rng.uniform(0.16, 0.24))
     elif preset in ("board", "board_rev"):
         points, road_width = _pieces_points(BOARD_PIECES, reverse=preset == "board_rev"), 0.12
+    elif preset.startswith("photo"):
+        points, road_width = _photo_points(preset)
     else:
         cfg = PRESETS[preset]
         points = [(x * cfg.get("scale", 1.0), y * cfg.get("scale", 1.0)) for x, y in cfg["points"]]

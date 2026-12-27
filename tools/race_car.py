@@ -16,7 +16,9 @@ Keys (click the window first, English layout):
              + / -       speed in 5% steps
 
 The car stops when: G is let go, SPACE, the video is older than 0.5 s, the window
-loses focus, the race time is over, or this program dies (the car's own 0.5 s timeout).
+loses focus, the laps are done (--laps, default 3), the race time is over (--seconds, a
+safety limit), or this program dies (the car's own 0.5 s timeout). The screen shows a race
+clock: each lap's time, the lap being driven and the total.
 Self-driving never drives backward; only remote control can.
 
 Steering: the car turns far wider to the left (radius ~20-24 cm vs 10 cm right,
@@ -44,7 +46,7 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import pygame  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from car.commands import CAR_ADDRESS, STEER_REACH, STOP, CarCommands  # noqa: E402
+from car.commands import CAR_ADDRESS, STOP, CarCommands  # noqa: E402
 from car.video import RTSP_URL, CarVideo  # noqa: E402
 from control.camera_model import CameraModelParams  # noqa: E402
 from control.car_model import CarProfile, EgoMotion  # noqa: E402
@@ -70,6 +72,34 @@ def should_drive(hold, g_held, started, stop, focused, video_ok, elapsed, second
     return g_held if hold else started
 
 
+def race_clock(lap_times, lap_start, now, goal):
+    """(total s, this lap's s or None, finished): the race clock from the lap times so far.
+    lap_start: when the lap being driven started (None: not on a lap yet). goal: laps to
+    drive (0: no end). Once finished the total is the first `goal` laps and stops."""
+    if goal and len(lap_times) >= goal:
+        return round(sum(lap_times[:goal]), 2), None, True
+    cur = max(now - lap_start, 0.0) if lap_start is not None else None
+    return sum(lap_times) + (cur or 0.0), cur, False
+
+
+def draw_race_clock(img, lap_times, cur, total, finished, goal, org=(15, 100)):
+    """The race clock on screen: TOTAL, then one line per lap (the one being driven in yellow)."""
+    x, y = org
+    color = (0, 255, 0) if finished else (255, 255, 255)
+    head = f"TOTAL {total:.2f}s" + (f"  - {goal} LAPS DONE" if finished else "")
+    text(img, head, (x, y), 0.8, color)
+    best = min(lap_times[:goal] if goal else lap_times, default=None)
+    shown = lap_times[:goal] if goal else lap_times
+    for i, lt in enumerate(shown[-6:], max(len(shown) - 6, 0) + 1):
+        y += 24
+        mark = "  best" if lt == best and len(shown) > 1 else ""
+        text(img, f"lap {i}{'/' + str(goal) if goal else ''}  {lt:.2f}s{mark}", (x, y), 0.6, (255, 255, 0) if mark else (230, 230, 230))
+    if cur is not None:
+        y += 24
+        n = len(lap_times) + 1
+        text(img, f"lap {n}{'/' + str(goal) if goal else ''}  {cur:.1f}s ...", (x, y), 0.6, (0, 255, 255))
+
+
 # The real car's camera, measured (docs/calibration.md): 3 cm high, looking 2-3 degrees up.
 # This low, a degree of tilt moves the floor 30 cm ahead by several centimeters.
 REAL_CAMERA = dict(hfov_deg=96.5, pitch_deg=-2.5, k1=0.22)
@@ -91,15 +121,17 @@ MEASURED_CAR = CarProfile(mps_per_pct=0.0102, curv_per_pct=_CURV_RIGHT, curv_per
 
 
 LEFT_REACH = 0x7F      # steering byte range to the left: the most the car takes (measured: left
-                       # radius 24 cm at the usual 0x40, 20 cm here); the right keeps 0x40
+                       # radius 24 cm at the usual 0x40, 20 cm here)
+RIGHT_REACH = 0x60     # and to the right (2026-12-27, car_drive_20261227_180246: 122 deg/s at
+                       # 0x40 = radius 11.3 cm, 140 at 0x60 = 9.8 cm, 136 at 0x7F: no tighter)
 
 
 def to_car_wheel(wheel: float) -> float:
     """Wheel % (0 full left, 100 full right) -> the Wheel % to send with the car's steering
-    reach set to LEFT_REACH: the left gets the whole range, the right stays as before."""
+    reach set to LEFT_REACH: the left gets the whole range, the right up to RIGHT_REACH."""
     if wheel <= 50:
         return wheel
-    return 50 + (wheel - 50) * STEER_REACH / LEFT_REACH
+    return 50 + (wheel - 50) * RIGHT_REACH / LEFT_REACH
 
 
 class MapView:
@@ -410,7 +442,9 @@ def main():
     ap.add_argument("--map", action="store_true",
                     help="mapping session on --course N: drive slowly (or by remote, R) a lap or more; "
                          "saves courses/N_<cw|ccw>_map.json and .png")
-    ap.add_argument("--seconds", type=float, default=60.0, help="race length, from the first start")
+    ap.add_argument("--laps", type=int, default=3, help="laps to drive, then the car stops (0: no end)")
+    ap.add_argument("--seconds", type=float, default=180.0,
+                    help="safety limit on the race, from the first start (the laps normally end it)")
     ap.add_argument("--web", type=int, nargs="?", const=8000, default=None, metavar="PORT",
                     help="also show and control the race on the web app (phone or browser), port 8000: "
                          "live video, statistics, Start/Stop, manual, course, EMERGENCY STOP")
@@ -532,6 +566,12 @@ def main():
                     board.end("race over")
                 elif time.monotonic() - last_ok > 1.0:
                     board.end("video lost")
+            goal = 0 if args.map else args.laps
+            finished = race_clock(driver.lap_times, None, 0.0, goal)[2]
+            if finished:                               # the laps are done: the car stops
+                drive = False
+                if web_auto and board is not None:
+                    board.end(f"{goal} laps done")
             if web_manual is not None and not remote:  # Manual on the page: the phone drives
                 drive = False
             if board is not None and board.estop:
@@ -550,6 +590,8 @@ def main():
                 wheel, speed, st = driver.step(frame, drive, run_t, manual=manual)
                 if manual is not None:                 # the lines are still drawn; you drive
                     wheel, speed = manual
+                if not finished and race_clock(driver.lap_times, None, 0.0, goal)[2]:
+                    finished, drive = True, False      # this frame finished the last lap: stop now
                 stats.frame(driver, "REMOTE" if manual is not None else driver.ctrl.state, drive or bool(manual and manual[1]))
                 view = driver.overlay(frame, st, wheel, speed)
                 raw_w.write(frame)
@@ -577,14 +619,14 @@ def main():
                 text(shown, f"DRIVING  {elapsed:.1f}/{args.seconds:.0f}s  cap {driver.max_speed:.0f}%",
                      (15, 65), 0.8, (0, 200, 0))
             else:
-                why = ("TIME UP" if elapsed >= args.seconds else "NO VIDEO" if not ok
+                why = (f"{goal} LAPS DONE (Q to quit)" if finished else "TIME UP" if elapsed >= args.seconds
+                       else "NO VIDEO" if not ok
                        else "hold G to drive" if hold else "G to start, SPACE to stop" if not started else "STOPPED")
                 text(shown, f"STOPPED - {why}", (15, 65), 0.8, (0, 0, 255))
             laps = driver.lap_times
             if driver.crossings:
-                lap_now = run_t - driver.crossings[-1]
-                best = f"  best {min(laps):.2f}s" if laps else ""
-                text(shown, f"laps {len(laps)}  this lap {lap_now:.1f}s{best}", (15, 100), 0.7, (255, 255, 0))
+                total, cur, done = race_clock(laps, driver.crossings[-1], run_t, goal)
+                draw_race_clock(shown, laps, cur, total, done, goal)
             driver.max_speed = course_cap(courses, course, args.max_speed)
             if driver.course_map is not None and not args.map:
                 driver.max_speed = min(driver.max_speed, driver.course_map.get("speed_cap", driver.max_speed))
@@ -632,6 +674,8 @@ def main():
               "ms_per_frame": round(float(np.mean(ms)), 1) if ms else None,
               "laps": len(driver.lap_times), "lap_times": driver.lap_times,
               "best_lap": min(driver.lap_times) if driver.lap_times else None, "lap_end": driver.how,
+              "laps_goal": args.laps, "finished": bool(args.laps and len(driver.lap_times) >= args.laps),
+              "total_s": race_clock(driver.lap_times, None, 0.0, args.laps)[0],
               "max_speed": args.max_speed, "cam_height_m": args.cam_height,
               "course": course, "course_name": courses.get(course, {}).get("name", "unknown")}
     if driver.course_map_path and driver.states:

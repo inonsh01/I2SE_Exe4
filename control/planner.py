@@ -40,6 +40,18 @@ class PlannerConfig:
     step_m: float = 0.02                # spacing of the plan's points
     margin_m: float = 0.01              # extra distance from the edge (the map already allows for the car's half width)
     corridor_default_m: float = 0.015   # a side with no edge seen: stay this close to the guide line
+    # The road's width when it is known (the course photos: 11.4 cm on every board). The guide
+    # line is the road's middle, so a side with no edge seen still has (width/2 - the car's half
+    # width - margin) of room - a sharp corner is taken wide even with one border out of view.
+    # (The dotted line's own corners are tighter than the car can turn: 5-6 cm against 11.)
+    known_road_width_m: float | None = None
+    # A sharp bend at the end of the view: the corner goes on past it (the boards' sharp corners
+    # turn ~90 deg). The guide is extended along the rest of the corner and a straight after it,
+    # so the racing line can take the whole corner wide - not only its first few cm. The camera
+    # corrects it as the real corner comes into view. corner_extend_k <= 0: off.
+    corner_extend_k: float = 0.0        # bend sharper than this (1/m) in the last part of the view
+    corner_turn_deg: float = 90.0       # the corner turns this much in all
+    corner_after_m: float = 0.15        # straight after it
     corridor_max_m: float = 0.10        # never plan further than this from the guide line
     max_road_width_m: float = 0.26      # a wider "road" means the map cannot tell road from floor
     car_half_width_m: float = 0.025     # as in perception's drivable map
@@ -123,7 +135,8 @@ class Planner:
         self.cfg = config or PlannerConfig()
         c = self.cfg
         self.set_car(c.max_steer_deg, c.max_steer_left_deg)
-        self.road_half = c.road_half_default_m      # learned from trusted corridors
+        self.road_half = (c.known_road_width_m / 2 if c.known_road_width_m   # learned from trusted corridors
+                          else c.road_half_default_m)
 
     def set_car(self, right_deg, left_deg=None):
         """The sharpest turns the car can make, each side (+ curvature = right)."""
@@ -137,11 +150,43 @@ class Planner:
         """The car's limit for each bend, by the bend's side."""
         return np.where(np.asarray(k) >= 0, self.k_right, self.k_left)
 
+    def _extend_corner(self, guide: np.ndarray) -> np.ndarray:
+        """Continue a corner that runs out of the view: with its curvature at the end of the
+        view until it has turned corner_turn_deg from the guide's start, then straight."""
+        c = self.cfg
+        if len(guide) < 6:
+            return guide
+        d = np.diff(guide, axis=0)
+        h = np.unwrap(np.arctan2(d[:, 0], d[:, 1]))             # heading, + = to the right
+        n_end = max(2, int(round(0.05 / c.step_m)))
+        k_end = (h[-1] - h[-1 - n_end]) / (n_end * c.step_m)
+        if abs(k_end) < c.corner_extend_k:
+            return guide
+        side = float(np.sign(k_end))
+        left = np.radians(c.corner_turn_deg) - side * (h[-1] - h[0])  # turn still to come
+        if left <= np.radians(5):
+            return guide
+        k = side * min(abs(k_end), self.k_limit(np.array([k_end]))[0] * 2)
+        pts, p, hd = [], guide[-1].copy(), float(h[-1])
+        turned = 0.0
+        while turned < left:
+            hd += k * c.step_m
+            turned += abs(k) * c.step_m
+            p = p + c.step_m * np.array([np.sin(hd), np.cos(hd)])
+            pts.append(p.copy())
+        for _ in range(int(round(c.corner_after_m / c.step_m))):
+            p = p + c.step_m * np.array([np.sin(hd), np.cos(hd)])
+            pts.append(p.copy())
+        return np.vstack([guide, np.array(pts)])
+
     # 1. Corridor -------------------------------------------------------------
     def corridor(self, st: TrackState, guide: np.ndarray, normals: np.ndarray):
         c = self.cfg
         n = len(guide)
-        default = np.full(n, c.corridor_default_m)
+        side_free = c.corridor_default_m
+        if c.known_road_width_m:
+            side_free = max(side_free, c.known_road_width_m / 2 - c.car_half_width_m - c.margin_m)
+        default = np.full(n, side_free)
         if st.drivable is None or st.bev_grid is None:
             return default, default.copy(), False
         x0, y0, res = st.bev_grid
@@ -176,10 +221,8 @@ class Planner:
         trusted = np.isfinite(total) & (total <= c.max_road_width_m)
         # A side with no edge (or an implausible road) falls back to the narrow default;
         # a seen edge always counts, even if closer than the default.
-        left = np.where(trusted, left - c.margin_m, np.minimum(np.nan_to_num(left, nan=c.corridor_default_m),
-                                                                c.corridor_default_m))
-        right = np.where(trusted, right - c.margin_m, np.minimum(np.nan_to_num(right, nan=c.corridor_default_m),
-                                                                  c.corridor_default_m))
+        left = np.where(trusted, left - c.margin_m, np.minimum(np.nan_to_num(left, nan=side_free), side_free))
+        right = np.where(trusted, right - c.margin_m, np.minimum(np.nan_to_num(right, nan=side_free), side_free))
         left = np.clip(left, 0.0, c.corridor_max_m)
         right = np.clip(right, 0.0, c.corridor_max_m)
         if trusted.mean() > 0.5:   # remember how wide the road is (for the road guide)
@@ -369,6 +412,8 @@ class Planner:
     def plan(self, st: TrackState, guide_pts: np.ndarray, speed_now: float, memory=None) -> Plan:
         c = self.cfg
         guide = _resample(guide_pts, c.step_m)
+        if c.corner_extend_k > 0:
+            guide = self._extend_corner(guide)
         normals = _normals(guide)
         left, right, trusted = self.corridor(st, guide, normals)
         end_off = None
