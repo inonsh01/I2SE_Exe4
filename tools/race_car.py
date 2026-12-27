@@ -48,7 +48,8 @@ from car.commands import CAR_ADDRESS, STEER_REACH, STOP, CarCommands  # noqa: E4
 from car.video import RTSP_URL, CarVideo  # noqa: E402
 from control.camera_model import CameraModelParams  # noqa: E402
 from control.car_model import CarProfile, EgoMotion  # noqa: E402
-from control.course_map import (CourseMapper, learn_from_run, load_map, oriented, photo_map_path,  # noqa: E402
+from control.course_map import (learned_track_path, load_learned_track, save_learned_track,  # noqa: E402
+                                CourseMapper, learn_from_run, load_map, oriented, photo_map_path,  # noqa: E402
                                 road_width)
 from control.controller import Controller, ControllerConfig  # noqa: E402
 from control.overlay import draw_overlay  # noqa: E402
@@ -267,7 +268,7 @@ class Driver:
             self.states[self.ctrl.state] = self.states.get(self.ctrl.state, 0) + 1
         return wheel, speed, st
 
-    def use_course_map(self, path, direction="cw"):
+    def use_course_map(self, path, direction="cw", learned=None):
         """Race with a course map from the course's photo (None: without). The car may start
         anywhere on it: it finds where it is from the bends it drives."""
         mem = self.ctrl.memory
@@ -275,9 +276,17 @@ class Driver:
             return
         mem.reset()
         self.course_map, self.course_map_path, self.course_dir = None, None, direction
+        self.learned_track = None
         if path:
             self.course_map, self.course_map_path = oriented(load_map(path), direction), path
             mem.load_fixed_map(self.course_map, at_start=True)
+        elif learned:
+            # The track as the car learned it on earlier runs (from where it started then):
+            # used from lap 1; if the bends do not match, the car learns the track again.
+            self.learned_track = learned
+            saved = load_learned_track(learned)
+            if saved is not None:
+                mem.load_map(saved)
 
     def overlay(self, frame, st, wheel, speed):
         return draw_overlay(frame, self.ctrl.used_state or st, self.perc.cam, wheel, speed, self.ctrl.state,
@@ -361,6 +370,8 @@ def text(img, s, org, scale, color):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--max-speed", type=float, default=25.0, help="Speed %% cap (default 25)")
+    ap.add_argument("--fresh-track", action="store_true",
+                    help="Do not use the track memory of earlier runs (it is still saved at the end)")
     ap.add_argument("--race-line", action="store_true",
                     help="From lap 3, cut the bends on the learned map (off: always the dotted line)")
     ap.add_argument("--open-view-edge", action="store_true",
@@ -408,9 +419,13 @@ def main():
         """The course's map from its photo for racing, and what earlier runs learned on it."""
         path = None if (args.map or not args.follow_map or course == "0") else photo_map_path(
             str(COURSES_FILE.parent), course)
-        driver.use_course_map(path, args.dir)
+        learned = None if (args.map or course == "0" or args.fresh_track) else learned_track_path(
+            str(COURSES_FILE.parent), course, args.dir)
+        driver.use_course_map(path, args.dir, learned)
         if path:
             print(f"Racing with the course map {path} ({args.dir})")
+        elif learned and driver.ctrl.memory is not None and driver.ctrl.memory.length is not None:
+            print(f"Track memory from earlier runs: {learned} (start the car where you started it then)")
 
     pick_course_map()
 
@@ -607,6 +622,12 @@ def main():
         result["course_map"] = driver.course_map_path
         result["learned"] = run
         print(f"Course map updated from this run: speed cap now {run['cap_after']}%")
+    track = driver.ctrl.memory.export() if (driver.ctrl.memory is not None and driver.states) else None
+    if track is not None and course != "0" and not args.map and not driver.course_map_path:
+        path = learned_track_path(str(COURSES_FILE.parent), course, driver.course_dir)
+        save_learned_track(path, track, driver.lap_times)
+        result["track_memory"] = path
+        print(f"Track memory saved for the next run: {path}")
     if driver.mapper is not None:
         saved = driver.mapper.save(str(COURSES_FILE.parent), course)
         print(f"Course map saved: {saved}" if saved else "No lap finished: no course map saved.")

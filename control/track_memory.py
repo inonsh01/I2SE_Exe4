@@ -64,6 +64,7 @@ class TrackMemory:
         self._near_line = False
         self._cand = None               # length of the last lap, until two laps agree
         self._loaded = False            # the map came from a saved course map
+        self._dropped = False           # the map did not match the bends during this lap
         self.race_off = None            # racing line: offset from the road middle per bin (m, + = right)
         self.race_curv = None           # its curvature per bin (1/m)
         # A course map from a photo: the lap does not start where the car does - the car finds
@@ -110,7 +111,7 @@ class TrackMemory:
         s = self.s - since
         if s < c.min_lap_m:
             return False
-        if self.length is not None:
+        if self.length is not None and not self._loaded:   # a saved length is checked by the lap itself
             return abs(s / self.length - 1) <= c.lap_tol
         return True
 
@@ -124,7 +125,14 @@ class TrackMemory:
         self._rec_s, self._rec_th = self._rec_s[:i], self._rec_th[:i]
         if self.lap >= 1 and len(self._rec_s) > 20:
             s, th = np.array(self._rec_s), np.array(self._rec_th)
-            if self.length is None or (self._cand is not None and abs(s[-1] / self._cand[0] - 1) > c.lap_tol):
+            saved_wrong = self._loaded and (self._dropped or abs(s[-1] / self.length - 1) > c.lap_tol)
+            if saved_wrong:
+                # The saved map does not fit this run (the car started at another spot, or the
+                # track changed): learn the track again from this lap.
+                self._loaded, self._cand = False, None
+                self.grip = None
+                self._build(s, th)
+            elif self.length is None or (self._cand is not None and abs(s[-1] / self._cand[0] - 1) > c.lap_tol):
                 # First full lap: the map from it, used from lap 2 on (the stretches where it had
                 # trouble are slower). Lap 2 checks it: a lap of another length rebuilds it.
                 self._cand = (float(s[-1]),) if self.length is None else None
@@ -143,6 +151,7 @@ class TrackMemory:
         self.s, self._th = self.s - cut, self._th - th_cut
         self._rec_s, self._rec_th = [x - cut for x in carry_s], [x - th_cut for x in carry_th]
         self._trouble, self._off = set(), set()
+        self._dropped = False
         self.sure = self.length is not None
 
     def _build(self, s: np.ndarray, th: np.ndarray):
@@ -184,6 +193,7 @@ class TrackMemory:
         k_map = float(np.mean(self.curv_at(np.linspace(s[i0], s[-1], 10))))
         if abs(k_now - k_map) > c.check_tol:
             self.sure = False
+            self._dropped = True
 
     # A saved course map (control/course_map.py) -----------------------------------
     def load_map(self, course_map: dict):
@@ -199,8 +209,12 @@ class TrackMemory:
         self.curv = np.interp(np.arange(n) * c.bin_m, src, k, period=self.length)
         n_seg = int(np.ceil(self.length / c.seg_m)) + 1
         grip = course_map.get("grip")
-        self.grip = (np.clip(np.asarray(grip, float), c.grip_min, c.grip_max)
-                     if grip is not None and len(grip) == n_seg else np.ones(n_seg))
+        if grip is not None and abs(len(grip) - n_seg) <= 1:     # rounding of the length: +-1 stretch
+            g = np.asarray(grip, float)
+            g = np.concatenate([g, np.ones(max(0, n_seg - len(g)))])[:n_seg]   # stretch i stays at i
+            self.grip = np.clip(g, c.grip_min, c.grip_max)
+        else:
+            self.grip = np.ones(n_seg)
         self._cand = None
         self.race_off = self.race_curv = None
         self.lap, self.sure = 0, False          # known from the first pass of the start point
@@ -323,6 +337,13 @@ class TrackMemory:
         self._lap_i = int(self.s // L)
         self.sure = True
         self.lap = max(self.lap, 1)
+
+    def export(self) -> dict | None:
+        """The lap map and grip to keep for the next run (None: no lap map yet)."""
+        if self.length is None or self.curv is None or self.fixed:
+            return None
+        return {"length_m": round(self.length, 3), "curvature": np.round(self.curv, 3).tolist(),
+                "grip": None if self.grip is None else np.round(self.grip, 3).tolist()}
 
     def learned(self) -> dict:
         """What this run learned, to save with the course map: the grip per stretch."""

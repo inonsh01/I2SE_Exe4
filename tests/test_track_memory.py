@@ -76,3 +76,32 @@ def test_racing_line_outside_apex_outside():
     assert off(1.9) < -0.04                        # after it: outside again
     assert np.abs(mem.race_off).max() <= 0.06 + 1e-9
     assert np.abs(mem.race_curv).max() < 0.9 * np.abs(mem.curv).max()   # straighter than the road
+
+
+def _start_line(mem):
+    """The car drives off at the start point (lap 0 -> 1), as the race tool tells it."""
+    mem.update(0.0, 0.0, True, 0.0)
+    mem._test_s = 0.0
+
+
+def test_track_kept_for_the_next_run_is_known_from_lap_1():
+    first = TrackMemory()
+    drive(first, 1.05, trouble_at=1.3)
+    saved = first.export()
+    assert saved is not None and abs(saved["length_m"] - LAP) < 0.1
+    nxt = TrackMemory()
+    nxt.load_map(saved)
+    _start_line(nxt)
+    drive(nxt, 0.2)
+    assert nxt.known()                             # lap 1 of the next run already knows the bends
+    assert nxt.grip_at(np.array([1.3 - nxt.s]))[0] < 1.0     # and where it had trouble
+
+
+def test_a_kept_track_that_does_not_fit_is_learned_again():
+    wrong = {"length_m": 2.5, "curvature": [0.0] * 125, "grip": None}
+    mem = TrackMemory()
+    mem.load_map(wrong)
+    _start_line(mem)
+    drive(mem, 1.05)
+    assert mem.known() and abs(mem.length - LAP) < 0.1
+    assert mem.curv_at(np.array([1.3 - mem.s + LAP]))[0] > 3
