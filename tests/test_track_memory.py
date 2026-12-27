@@ -84,7 +84,7 @@ def _start_line(mem):
     mem._test_s = 0.0
 
 
-def test_track_kept_for_the_next_run_is_known_from_lap_1():
+def test_track_kept_when_the_car_is_put_down_again():
     first = TrackMemory()
     drive(first, 1.05, trouble_at=1.3)
     saved = first.export()
@@ -93,7 +93,7 @@ def test_track_kept_for_the_next_run_is_known_from_lap_1():
     nxt.load_map(saved)
     _start_line(nxt)
     drive(nxt, 0.2)
-    assert nxt.known()                             # lap 1 of the next run already knows the bends
+    assert nxt.known()                             # it knows the bends from the restart on
     assert nxt.grip_at(np.array([1.3 - nxt.s]))[0] < 1.0     # and where it had trouble
 
 

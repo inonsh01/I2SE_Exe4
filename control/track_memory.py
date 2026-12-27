@@ -339,7 +339,8 @@ class TrackMemory:
         self.lap = max(self.lap, 1)
 
     def export(self) -> dict | None:
-        """The lap map and grip to keep for the next run (None: no lap map yet)."""
+        """The lap map and grip so far (None: no lap map yet) - kept when the car is put down
+        again during a run (tools/race_car.py), never between runs."""
         if self.length is None or self.curv is None or self.fixed:
             return None
         return {"length_m": round(self.length, 3), "curvature": np.round(self.curv, 3).tolist(),

@@ -254,33 +254,3 @@ def learn_from_run(path: str, grip: list | None, laps: int, lap_times: list, off
         json.dump(m, f)
     return run
 
-
-def learned_track_path(folder: str, course: str, direction: str) -> str:
-    """Where a course's track memory (from the car's own laps) is kept between runs."""
-    return os.path.join(folder, f"{course}_{direction}_learned.json")
-
-
-def save_learned_track(path: str, data: dict, lap_times: list):
-    """Keep the track memory of a run for the next one (with how many runs built it)."""
-    old = {}
-    if os.path.exists(path):
-        try:
-            with open(path) as f:
-                old = json.load(f)
-        except (OSError, ValueError):
-            old = {}
-    data = dict(data, runs=int(old.get("runs", 0)) + 1,
-                best_lap=min([x for x in [old.get("best_lap")] + list(lap_times) if x], default=None))
-    with open(path, "w") as f:
-        json.dump(data, f)
-
-
-def load_learned_track(path: str) -> dict | None:
-    if not os.path.exists(path):
-        return None
-    try:
-        with open(path) as f:
-            d = json.load(f)
-        return d if d.get("length_m") and d.get("curvature") else None
-    except (OSError, ValueError):
-        return None

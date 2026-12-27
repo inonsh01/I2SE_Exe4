@@ -71,6 +71,9 @@ class ControllerConfig:
     # Turning on time (the car's delay, latency_s, is ~0.23 s: ~6 cm at its slowest):
     steer_predict: float = 0.0          # steer for where the car will be after the delay (0 = off:
                                         # in the simulator it cut bends - 80 off-tracks against 59)
+    # Pointing this far off the line (deg): slowest speed until lined up again (back on the
+    # line at a big angle, speeding up made the correction overshoot - course 2 at 30%). 0 = off.
+    head_slow_deg: float = 20.0
     lost_lock_from: float = 20.0        # lost the line while steering more than this off straight:
                                         # full lock that way (the bend is at least that tight); 0 = off
     tight_curv: float = 6.0             # a bend this sharp ahead (1/m; radius < 17 cm) ...
@@ -294,6 +297,8 @@ class Controller:
         # Speed: the planner's speed, lower for low confidence; accelerate smoothly.
         if c.tight_speed > 0 and kappa > c.tight_curv:
             cap = min(cap, c.tight_speed)                     # a tight bend ahead: in at the slowest
+        if c.head_slow_deg > 0 and abs(head) > np.radians(c.head_slow_deg):
+            cap = min(cap, c.tight_speed if c.tight_speed > 0 else c.slow_speed)   # not lined up yet
         target = min(plan.speed * float(np.clip(conf / c.conf_full, 0.4, 1.0)), cap)
         self.speed = min(target, self.speed + c.speed_rate_up)            # brake at once, accelerate smoothly
         self.debug = {"lookahead": ld, "kappa": kappa, "goal": (float(x_goal), float(y_goal)),

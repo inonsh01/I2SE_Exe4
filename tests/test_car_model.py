@@ -66,5 +66,6 @@ def test_learns_a_car_that_turns_wider_to_the_left():
     _, _, ctrl = drive(30, VehicleParams(max_steer_deg=30, max_steer_left_deg=16), ("snake", "dark_mat", 0))
     car = ctrl.learner.profile
     right, left = car.max_steer_deg(0.065), car.max_steer_left_deg(0.065)
-    assert 13 < left < 20 and right > 20 and left < 0.8 * right   # true: 16 left, 30 right
+    # true: 16 left, 30 right (slowest until lined up drives the S-bends slower: ~13 learned)
+    assert 12 < left < 20 and right > 20 and left < 0.8 * right
     assert abs(ctrl.max_steer_left_deg - left) < 1e-6              # and the controller uses it

@@ -32,7 +32,8 @@ class StartPointConfig:
     turn_tol_deg: float = 60.0     # lap 1 window: total turn within 360 +- this
     turn_tol_next_deg: float = 35.0  # later laps: within the last lap's measured turn +- this
     min_lap_m: float = 1.0         # and at least this far driven
-    len_tol: float = 0.25          # from lap 2: and within this fraction of the last lap's length
+    len_tol: float = 0.15          # from lap 2: and within this fraction of the last lap's length
+                                   # (as the track memory: both must agree on every lap end)
     thumb_size: tuple = (64, 36)   # the remembered view, in pixels
     blur_px: float = 1.5
     max_shift_px: int = 3          # allowed sideways shift of the view (car a bit off the start pose)

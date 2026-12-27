@@ -103,3 +103,28 @@ def test_courses_list_and_speed_cap(tmp_path):
     assert course_cap(courses, "1", 25) == 20 and course_cap(courses, "1", 15) == 15
     assert course_cap(courses, "2", 25) == 25 and course_cap(courses, "0", 25) == 25
     assert course_label(courses, "1") == "course 1: loop" and course_label(courses, "0") == "course: unknown"
+
+
+def test_a_pause_starts_again_and_its_lap_is_not_counted():
+    import race_car as rc
+    d = rc.Driver(25.0, rc.CAM_HEIGHT_M, None, camera=rc.REAL_CAMERA, min_move=rc.MIN_MOVE,
+                  start_car=rc.MEASURED_CAR)
+    d.crossings = [0.0, 10.0]
+    d._last_drive_t = 10.0
+    d._restart()
+    d.crossings.append(30.0)                       # driving off again after the pause
+    d.crossings.append(39.0)
+    assert d.lap_times == [10.0, 9.0]              # 10 -> 30 (the pause) is no lap
+
+
+def test_the_first_lap_is_slower():
+    import race_car as rc
+    d = rc.Driver(30.0, rc.CAM_HEIGHT_M, None, camera=rc.REAL_CAMERA, min_move=rc.MIN_MOVE,
+                  start_car=rc.MEASURED_CAR)
+    d.crossings = [0.0]
+    assert d.in_first_lap
+    d.crossings.append(12.0)
+    assert not d.in_first_lap
+    d._restart()                                   # put down again: a first lap again
+    d.crossings.append(40.0)
+    assert d.in_first_lap
