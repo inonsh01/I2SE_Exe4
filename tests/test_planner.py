@@ -39,9 +39,27 @@ def test_racing_line_stays_in_the_corridor_and_is_straighter():
     normals = np.stack([t[:, 1], -t[:, 0]], axis=1)
     off = np.einsum("ij,ij->i", p.line - p.guide, normals)
     assert np.all(off <= p.right + 1e-6) and np.all(off >= -p.left - 1e-6)
-    assert off[n // 2] > 0.01                          # cuts toward the inside (right) of a right bend
     k_guide = np.abs(curvature_along(p.guide, 0.06)).max()
-    assert np.abs(p.curvature).max() < 0.8 * k_guide
+    assert np.abs(p.curvature).max() <= k_guide + 1e-6   # never asks more of the car than the middle
+
+
+def test_racing_line_outside_apex_before_a_bend_ahead():
+    """A 90 degree bend 25 cm ahead (radius 10 cm, road +-4 cm): cut toward the apex,
+    and the curve the car needs gets clearly easier - on both sides, the weak left included."""
+    from control.planner import _normals, _resample
+    pl = Planner()
+    pl.set_car(np.degrees(np.arctan(0.065 / 0.10)), np.degrees(np.arctan(0.065 / 0.18)))   # like the real car
+    for side in (1, -1):
+        ys = np.arange(0, 0.25, 0.005)
+        th = np.linspace(0, np.pi / 2, 60)
+        g = _resample(np.vstack([np.stack([np.zeros_like(ys), ys], 1),
+                                 np.stack([side * (0.1 - 0.1 * np.cos(th)), 0.25 + 0.1 * np.sin(th)], 1)[1:]]),
+                      pl.cfg.step_m)
+        road = np.full(len(g), 0.04)
+        line, off = pl.racing_line(g, _normals(g), road, road)
+        assert np.all(np.abs(off) <= 0.04 + 1e-9)
+        assert (off * side).max() > 0.01                   # toward the inside at the apex
+        assert pl._peak_need(line) < 0.75 * pl._peak_need(g)
 
 
 def test_implausibly_wide_road_is_not_trusted():

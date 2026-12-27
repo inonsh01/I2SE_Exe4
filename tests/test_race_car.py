@@ -90,3 +90,16 @@ def test_left_turns_get_the_whole_steering_range():
     assert byte(0) == 0x80 - LEFT_REACH                        # full left: the strongest the car takes
     assert byte(100) == 0x80 + STEER_REACH                     # full right: as before
     assert byte(75) == build_packet(75, 0)[9]                  # the right side is unchanged
+
+
+def test_courses_list_and_speed_cap(tmp_path):
+    from race_car import COURSES_FILE, course_cap, course_label, load_courses
+    known = load_courses(COURSES_FILE)
+    assert set(known) == {"1", "2", "3", "4", "5"}              # the five pictured courses
+    path = tmp_path / "courses.json"
+    path.write_text('{"_about": "x", "1": {"name": "loop", "max_speed": 20}, "2": {"name": "s"}}')
+    courses = load_courses(path)
+    assert set(courses) == {"1", "2"}                           # "_about" is not a course
+    assert course_cap(courses, "1", 25) == 20 and course_cap(courses, "1", 15) == 15
+    assert course_cap(courses, "2", 25) == 25 and course_cap(courses, "0", 25) == 25
+    assert course_label(courses, "1") == "course 1: loop" and course_label(courses, "0") == "course: unknown"

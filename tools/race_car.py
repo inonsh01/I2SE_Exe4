@@ -1,6 +1,6 @@
 """Autonomous driving on the real car: perception + controller drive, the human holds the switch.
 
-  python tools/race_car.py                                     # hold G to drive, 30% speed cap
+  python tools/race_car.py                                     # hold G to drive, 25% speed cap
   python tools/race_car.py --max-speed 35 --car-profile recordings/car.json
   python tools/race_car.py --no-hold                           # G starts, runs on its own (the race)
   python tools/race_car.py --dry-run --source clip.mp4         # try it without the car
@@ -8,6 +8,8 @@
 Keys (click the window first, English layout):
   hold G   drive (let go = stop)          --no-hold: press G once to start
   SPACE    stop (ends a --no-hold run)    Q / ESC  stop and quit
+  0 - 5    which course the car is on (while stopped): 1-5 = the known courses in
+           courses/courses.json, 0 = an unknown course
   R        remote control on / off (the car stops at every switch):
              hold W / S  forward / backward     hold A / D  steer
              + / -       speed in 5% steps
@@ -70,6 +72,8 @@ REAL_CAMERA = dict(hfov_deg=96.5, pitch_deg=-2.5, k1=0.22)
 # The real car's size (measured): wheelbase 4.0 cm, camera 3.5 cm ahead of the back axle
 # and 3.1 cm up, 3.2 cm wide -> half width 1.6 cm, kept 2.0 cm from the borders.
 WHEELBASE_M, CAMERA_FORWARD_M, CAM_HEIGHT_M, HALF_WIDTH_M = 0.040, 0.035, 0.031, 0.020
+BRAKE_MPS2 = 0.25      # the real car coasts when it lets off (no brake): plan slowing down
+                       # earlier than the simulator's 0.5 m/s^2
 MIN_MOVE = 22.0        # the real car hardly moves below ~20% (measured): slower means stopped
 # A new car (no --car-profile file yet) starts from the measured car, then learns
 # (docs/calibration.md; fitted to the first self-driving runs on the board): radius 10.2 cm
@@ -93,6 +97,29 @@ def to_car_wheel(wheel: float) -> float:
     return 50 + (wheel - 50) * STEER_REACH / LEFT_REACH
 
 
+COURSES_FILE = Path(__file__).resolve().parents[1] / "courses" / "courses.json"
+
+
+def load_courses(path=COURSES_FILE) -> dict:
+    """The known courses: {"1": {"name": ..., "max_speed": ...}, ...} (keys "1".."9")."""
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        return {k: v for k, v in json.load(f).items() if k.isdigit()}
+
+
+def course_cap(courses: dict, course: str, max_speed: float) -> float:
+    """The Speed % cap on this course: the lower of the course's own cap and max_speed."""
+    cap = courses.get(course, {}).get("max_speed")
+    return min(max_speed, float(cap)) if cap else max_speed
+
+
+def course_label(courses: dict, course: str) -> str:
+    if course == "0" or course not in courses:
+        return "course: unknown"
+    return f"course {course}: {courses[course].get('name', '')}"
+
+
 class Driver:
     """Perception + controller for one frame at a time; the same code drives the sim in the tests."""
 
@@ -110,7 +137,10 @@ class Driver:
         cc = ControllerConfig(speed_max=max_speed)
         if size:
             cc.wheelbase_m, cc.camera_forward_m = size["wheelbase_m"], size["camera_forward_m"]
-        self.ctrl = Controller(cc, PlannerConfig(car_half_width_m=half), car=profile)
+        pc = PlannerConfig(car_half_width_m=half)
+        if size:
+            pc.brake_mps2 = BRAKE_MPS2
+        self.ctrl = Controller(cc, pc, car=profile)
         self.start = StartPoint()
         self.crossings: list[float] = []   # times the car was at the start point (the first = the start)
         self.how: list[str] = []           # how each lap ended: "view" or "turn"
@@ -164,7 +194,8 @@ def text(img, s, org, scale, color):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--max-speed", type=float, default=30.0, help="Speed %% cap (default 30)")
+    ap.add_argument("--max-speed", type=float, default=25.0, help="Speed %% cap (default 25)")
+    ap.add_argument("--course", default="0", help="known course 1-5 (courses/courses.json), 0 = unknown")
     ap.add_argument("--seconds", type=float, default=60.0, help="race length, from the first start")
     ap.add_argument("--no-hold", action="store_true", help="G starts the run; no need to keep holding it")
     ap.add_argument("--cam-height", type=float, default=CAM_HEIGHT_M, help="camera lens above the floor, meters")
@@ -176,6 +207,9 @@ def main():
     address = ("127.0.0.1", CAR_ADDRESS[1]) if args.dry_run else CAR_ADDRESS
     hold = not args.no_hold
 
+    courses, course = load_courses(), str(args.course)
+    if course != "0" and course not in courses:
+        raise SystemExit(f"no course {course} in {COURSES_FILE}")
     driver = Driver(args.max_speed, args.cam_height, args.car_profile, camera=REAL_CAMERA, min_move=MIN_MOVE,
                     start_car=MEASURED_CAR, size=dict(wheelbase_m=WHEELBASE_M, camera_forward_m=CAMERA_FORWARD_M,
                                                       half_width_m=HALF_WIDTH_M))
@@ -186,7 +220,7 @@ def main():
         video_writer(os.path.join(out_dir, "overlay.mp4"), FPS, SIZE)
     csv_file = open(os.path.join(out_dir, "run.csv"), "w", newline="")
     cw = csv.writer(csv_file)
-    cw.writerow(["time", "frame", "wheel", "speed", "driving", "state", "source", "conf", "lap"])
+    cw.writerow(["time", "frame", "wheel", "speed", "driving", "state", "source", "conf", "lap", "course"])
 
     car = CarCommands(address)                         # reverse only in remote control (below)
     car.steer_reach = LEFT_REACH                       # see to_car_wheel
@@ -212,6 +246,10 @@ def main():
                         running = False
                     elif event.key == pygame.K_g and not started:
                         started, start_t = True, time.monotonic()
+                    elif pygame.K_0 <= event.key <= pygame.K_9 and not drive and not remote:
+                        pick = str(event.key - pygame.K_0)
+                        if pick == "0" or pick in courses:
+                            course = pick
                     elif event.key == pygame.K_r:
                         remote, r_wheel, r_dir = not remote, STOP[0], "STOP"
                         car.send(*STOP)                # stop at every switch
@@ -243,7 +281,7 @@ def main():
                 over_w.write(view)
                 cw.writerow([f"{elapsed:.3f}", k, f"{wheel:.1f}", f"{speed:.1f}", int(drive),
                              "REMOTE" if remote else driver.ctrl.state, st.line_source, f"{st.line_conf:.2f}",
-                             len(driver.lap_times)])
+                             len(driver.lap_times), course])
                 k += 1
             car.allow_reverse = remote                 # self-driving can never reverse
             if remote:
@@ -257,7 +295,7 @@ def main():
                 text(shown, f"REMOTE  {r_dir}  speed {r_speed}%  (W/S A/D, +/-, R = back to self-driving)",
                      (15, 65), 0.55, (255, 160, 0))
             elif drive:
-                text(shown, f"DRIVING  {elapsed:.1f}/{args.seconds:.0f}s  cap {args.max_speed:.0f}%",
+                text(shown, f"DRIVING  {elapsed:.1f}/{args.seconds:.0f}s  cap {driver.max_speed:.0f}%",
                      (15, 65), 0.8, (0, 200, 0))
             else:
                 why = ("TIME UP" if elapsed >= args.seconds else "NO VIDEO" if not ok
@@ -268,6 +306,9 @@ def main():
                 lap_now = elapsed - driver.crossings[-1]
                 best = f"  best {min(laps):.2f}s" if laps else ""
                 text(shown, f"laps {len(laps)}  this lap {lap_now:.1f}s{best}", (15, 100), 0.7, (255, 255, 0))
+            driver.max_speed = course_cap(courses, course, args.max_speed)
+            text(shown, course_label(courses, course) + ("" if drive else "  (0-5 to change)"),
+                 (15, SIZE[1] - 15), 0.55, (255, 255, 255))
             if args.dry_run:
                 text(shown, "DRY RUN - not sending to the car", (15, 135), 0.6, (0, 255, 255))
             rgb = cv2.cvtColor(shown, cv2.COLOR_BGR2RGB)
@@ -293,7 +334,8 @@ def main():
               "ms_per_frame": round(float(np.mean(ms)), 1) if ms else None,
               "laps": len(driver.lap_times), "lap_times": driver.lap_times,
               "best_lap": min(driver.lap_times) if driver.lap_times else None, "lap_end": driver.how,
-              "max_speed": args.max_speed, "cam_height_m": args.cam_height}
+              "max_speed": args.max_speed, "cam_height_m": args.cam_height,
+              "course": course, "course_name": courses.get(course, {}).get("name", "unknown")}
     with open(os.path.join(out_dir, "result.json"), "w") as f:
         json.dump(result, f, indent=2)
     print(json.dumps(result, indent=2))

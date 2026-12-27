@@ -52,8 +52,13 @@ class PlannerConfig:
     road_gap_m: float = 0.06            # bridge a gap this long if the road goes on after it
                                         # (the checkered start line looks like a hole)
     # Racing line (elastic band).
-    band_iters: int = 150
-    band_gain: float = 0.5
+    # Racing line: within the corridor, the line that asks least of the car - each point's
+    # curvature against the car's limit on that side (a weak left counts more), starting
+    # along the car's heading. Outside - apex - outside follows from that by itself.
+    line_iters: int = 8                 # re-solves (sides of the bends, the corridor's edges)
+    line_ridge: float = 1e-3            # pull toward the guide where the line is free
+    line_peak: float = 0.0              # reweighting toward the sharpest point (0 = least squares;
+                                        # reweighting made the peaks worse in the checks)
     # Speed (Speed %).
     speed_max: float = 60.0
     speed_pct_per_mps: float = 100 / 1.2   # Speed % per m/s (estimate)
@@ -259,22 +264,76 @@ class Planner:
         return np.array(pts)
 
     # 2. Racing line ----------------------------------------------------------
-    def racing_line(self, guide, normals, left, right, end_off: float = 0.0):
+    def racing_line(self, guide, normals, left, right, end_off: float | None = None):
+        """end_off: where the line must be at the end of the view (the lap's racing line,
+        from the track memory); None = free (it may run out wide after a bend).
+
+        Solved directly: with each bend's side known, the cost is quadratic in the offsets
+        (least squares); re-solved a few times for the sides and to stay inside the corridor."""
         c = self.cfg
         n = len(guide)
-        off = np.zeros(n)
         if n < 3:
-            return guide.copy(), off
-        # Start where the car is (the camera's forward axis, X = 0), inside the corridor.
-        off[0] = float(np.clip(-guide[0, 0] * normals[0, 0], -left[0], right[0]))
-        for _ in range(c.band_iters):
-            p = guide + off[:, None] * normals
-            mid = 0.5 * (p[:-2] + p[2:])
-            step = np.einsum("ij,ij->i", mid - p[1:-1], normals[1:-1])
-            off[1:-1] = np.clip(off[1:-1] + c.band_gain * step, -left[1:-1], right[1:-1])
-            off[-1] = np.clip(end_off, -left[-1], right[-1])   # end of view: on the guide line, or
-                                                               # where the lap's racing line is there
+            return guide.copy(), np.zeros(n)
+        lo, hi = -left, right
+        x0 = float(np.clip(-guide[0, 0] * normals[0, 0], lo[0], hi[0]))   # the car is here
+        h = float(np.mean(np.hypot(*np.diff(guide, axis=0).T)))
+        behind = guide[0] + x0 * normals[0] - np.array([0.0, h])       # ...pointing straight ahead
+        # Points q = [behind, guide + off * normals]; second differences d_i = q_i - 2 q_i+1 + q_i+2
+        # are linear in off: d = base + A @ off.
+        Q0 = np.vstack([behind, guide])
+        base = (Q0[:-2] - 2 * Q0[1:-1] + Q0[2:]).reshape(-1)
+        A = np.zeros((2 * (n - 1), n))
+        for i in range(n - 1):
+            for col, coef in ((i - 1, 1.0), (i, -2.0), (i + 1, 1.0)):    # q index i+? -> off index
+                if 0 <= col < n:
+                    A[2 * i:2 * i + 2, col] = coef * normals[col]
+        fixed = {0: x0}
+        if end_off is not None:
+            fixed[n - 1] = float(np.clip(end_off, lo[-1], hi[-1]))
+        off = np.zeros(n)
+        off[0] = x0
+        for _ in range(c.line_iters):
+            d = (base + A @ off).reshape(-1, 2)
+            t = np.vstack([behind, guide + off[:, None] * normals])
+            t = t[2:] - t[:-2]
+            right_bend = (t[:, 1] * d[:, 0] - t[:, 0] * d[:, 1]) >= 0
+            lim = np.where(right_bend, self.k_right, self.k_left)
+            w = 1.0 / lim
+            if c.line_peak > 0 and _ > 0:
+                # sharpest points weigh more: toward the smallest PEAK, not the average
+                ratio = np.hypot(d[:, 0], d[:, 1]) / h ** 2 / lim
+                w = w * (ratio / max(ratio.max(), 1e-9) + 0.05) ** c.line_peak
+            w = np.repeat(w, 2)
+            free = np.array([k not in fixed for k in range(n)])
+            fx = np.array([fixed.get(k, 0.0) for k in range(n)])
+            Aw, bw = A * w[:, None], (base + A[:, ~free] @ fx[~free]) * w
+            # a tiny pull to the guide keeps an otherwise free point where it is
+            M = np.vstack([Aw[:, free], c.line_ridge * np.eye(free.sum())])
+            rhs = np.concatenate([-bw, np.zeros(free.sum())])
+            sol = np.linalg.lstsq(M, rhs, rcond=None)[0]
+            new = fx.copy()
+            new[free] = sol
+            out = free & ((new < lo - 1e-9) | (new > hi + 1e-9))
+            off = np.clip(new, lo, hi)
+            if c.line_peak <= 0 and not out.any() and np.array_equal(right_bend, getattr(self, "_rb", None)):
+                break
+            for k in np.nonzero(out)[0]:
+                fixed[int(k)] = float(off[k])                          # rests on the edge
+            self._rb = right_bend
+        # Keep it only if it asks less of the car at its sharpest point than the middle of the
+        # road does (a U-turn on a narrow road can come out sharper): never worse than that.
+        middle = np.zeros(n)
+        middle[0] = x0
+        if end_off is not None:
+            middle[-1] = fixed[n - 1]
+        if self._peak_need(guide + middle[:, None] * normals) < self._peak_need(guide + off[:, None] * normals):
+            off = middle
         return guide + off[:, None] * normals, off
+
+    def _peak_need(self, line) -> float:
+        """The sharpest curve along the line, as a share of the car's limit on that side."""
+        k = curvature_along(line, self.cfg.curv_window_m)
+        return float(np.max(np.abs(k) / self.k_limit(k))) if len(k) else 0.0
 
     # 3. Speed ----------------------------------------------------------------
     def speed(self, line, k, speed_now, memory=None):
@@ -311,7 +370,7 @@ class Planner:
         guide = _resample(guide_pts, c.step_m)
         normals = _normals(guide)
         left, right, trusted = self.corridor(st, guide, normals)
-        end_off = 0.0
+        end_off = None
         if memory is not None and memory.race_ready():
             # Lap 3 on: the lap's racing line (outside - apex - outside) says where the line
             # should be at the end of the view; in between it is straightened on what the
