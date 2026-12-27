@@ -152,6 +152,32 @@ class CarProfile:
     latency_s: float = 0.40            # command -> motion response (WiFi + motor lag), until measured
     samples: int = 0                   # how many measurements the numbers rest on
     curv_per_pct_left: float | None = None   # the same to the left; None = as the right
+    # Measured steering: how tight the car really turns at each Wheel % (the straight-line
+    # numbers above are only a first guess - a real car has a dead zone near straight and
+    # turns less than a line says). {"x": Wheel % - 50, "k": curvature 1/m (+ = right),
+    # "n": measurements per point}; None until measured.
+    steer_table: dict | None = None
+
+    def has_table(self) -> bool:
+        t = self.steer_table
+        return bool(t) and len(t.get("x", [])) >= 5
+
+    def curv_for_wheel(self, wheel: float) -> float:
+        """How tight the car turns at this Wheel % (1/m, + = right)."""
+        if self.has_table():
+            return float(np.interp(wheel - 50, self.steer_table["x"], self.steer_table["k"]))
+        x = wheel - 50 - self.steer_trim
+        return x * (self.curv_per_pct if x >= 0 else self.curv_left)
+
+    def wheel_for_curv(self, k: float) -> float:
+        """The Wheel % that makes the car turn this tight (1/m, + = right); full lock if the
+        car cannot turn that tight."""
+        if self.has_table():
+            t = self.steer_table
+            kk = np.asarray(t["k"], float)
+            return float(np.clip(50 + np.interp(k, kk, np.asarray(t["x"], float)), 0, 100))
+        a = self.curv_per_pct if k >= 0 else self.curv_left
+        return float(np.clip(50 + self.steer_trim + k / max(a, 1e-6), 0, 100))
 
     @property
     def curv_left(self) -> float:
@@ -159,10 +185,13 @@ class CarProfile:
 
     @property
     def max_curv(self) -> float:
+        if self.has_table():
+            return max(float(self.steer_table["k"][-1]), 0.5)
         return self.curv_per_pct * 50
 
     def max_steer_left_deg(self, wheelbase_m: float) -> float:
-        return float(np.degrees(np.arctan(self.curv_left * 50 * wheelbase_m)))
+        k = max(-float(self.steer_table["k"][0]), 0.5) if self.has_table() else self.curv_left * 50
+        return float(np.degrees(np.arctan(k * wheelbase_m)))
 
     @property
     def speed_pct_per_mps(self) -> float:
@@ -182,6 +211,64 @@ class CarProfile:
             return cls()
         with open(path) as f:
             return cls(**json.load(f))
+
+
+TABLE_X = np.arange(-50, 51, 5).astype(float)     # Wheel % - 50 at the table's points
+TABLE_MIN = 8                                     # measurements for a point of its own
+
+
+def steer_table(x, k, prior: CarProfile | None = None, bin_w: float = 5.0,
+                line: CarProfile | None = None) -> dict | None:
+    """The steering table from measurements (x = Wheel % - 50, k = measured curvature):
+    the median turn near each point, blended with what the prior knew there (by how many
+    measurements each rests on). Points without enough measurements come from the prior
+    (its table, else its straight-line numbers); the result never turns less for more Wheel.
+    None if nothing was measured off straight."""
+    x, k = np.asarray(x, float), np.asarray(k, float)
+    ok = np.isfinite(x) & np.isfinite(k) & (np.abs(k) < 30)
+    x, k = x[ok], k[ok]
+    prior = prior or CarProfile()
+    prior_n = (np.asarray(prior.steer_table.get("n", [0] * len(TABLE_X)), float)
+               if prior.has_table() and len(prior.steer_table["x"]) == len(TABLE_X) else np.zeros(len(TABLE_X)))
+    # A point no run measured yet: from the straight-line numbers just learned (line),
+    # not from the old guess.
+    plain = CarProfile(**{**asdict(line or prior), "steer_table": None})
+    prior_k = np.array([prior.curv_for_wheel(50 + xi) if prior_n[i] > 0 else plain.curv_for_wheel(50 + xi)
+                        for i, xi in enumerate(TABLE_X)])
+    out_k, out_n, measured = prior_k.copy(), prior_n.copy(), 0
+    for i, xi in enumerate(TABLE_X):
+        sel = np.abs(x - xi) <= bin_w / 2
+        n = int(sel.sum())
+        if n >= TABLE_MIN:
+            med = float(np.median(k[sel]))
+            w = n / (n + prior_n[i])
+            out_k[i] = (1 - w) * prior_k[i] + w * med
+            out_n[i] = prior_n[i] + n
+            if abs(xi) >= 10:
+                measured += 1
+    if not measured:
+        return None
+    # more Wheel never turns less (pool neighbours that disagree), and stays strictly
+    # increasing so it can be read backwards (Wheel for a wanted turn)
+    out_k = _increasing(out_k, out_n + 1)
+    out_k = out_k + np.arange(len(out_k)) * 1e-3
+    return {"x": TABLE_X.tolist(), "k": np.round(out_k, 3).tolist(), "n": out_n.astype(int).tolist()}
+
+
+def _increasing(y, w):
+    """Weighted pool-adjacent-violators: the closest non-decreasing sequence."""
+    blocks = [[float(v), float(wi), 1] for v, wi in zip(y, w)]
+    i = 0
+    while i < len(blocks) - 1:
+        if blocks[i][0] > blocks[i + 1][0]:
+            a, b = blocks[i], blocks[i + 1]
+            wsum = a[1] + b[1]
+            blocks[i] = [(a[0] * a[1] + b[0] * b[1]) / wsum, wsum, a[2] + b[2]]
+            del blocks[i + 1]
+            i = max(i - 1, 0)
+        else:
+            i += 1
+    return np.concatenate([[b[0]] * b[2] for b in blocks])
 
 
 class CarLearner:
@@ -292,7 +379,7 @@ class CarLearner:
                 a, b = np.polyfit(x[keep], y[keep], 1)
             if a > 0:
                 trim = float(-b / a)
-                a_r = a_l = float(a)
+                a_r = a_l = None
                 # Each side on its own (the real car turns far wider to the left): a line
                 # through the straight-ahead point, one per side, when both were driven.
                 xs = x - trim
@@ -306,9 +393,24 @@ class CarLearner:
                         a_s = float(xm[k] @ ym[k] / (xm[k] @ xm[k]))
                         if a_s > 0:
                             a_r, a_l = (a_s, a_l) if sign > 0 else (a_r, a_s)
+                # A side not driven enough to measure keeps what was known of it (another side's
+                # number would be wrong for this car); neither side: one line for both.
+                if a_r is None and a_l is None:
+                    a_r = a_l = float(a)
+                a_r = self.prior.curv_per_pct if a_r is None else a_r
+                a_l = self.prior.curv_left if a_l is None else a_l
                 p.curv_per_pct = blend(self.prior.curv_per_pct, a_r, n_whl)
                 p.curv_per_pct_left = blend(self.prior.curv_left, a_l, n_whl)
                 p.steer_trim = blend(self.prior.steer_trim, trim, n_whl)
+                learned = max(learned, n_whl)
+        # The measured steering table, per 5 % of Wheel (needs no straight-line shape).
+        # (Self-driving never holds the Wheel still for long: a looser "steady" than for the line.)
+        m_tab = ok & steady(wheel, max(2, int(0.12 * f)), 6.0) & (ds > 0.003)
+        if m_tab.sum() >= self.min_samples:
+            table = steer_table(wheel[m_tab] - 50, dth[m_tab] / np.maximum(ds[m_tab], 1e-6),
+                                prior=self.prior, line=p)
+            if table is not None:
+                p.steer_table = table
                 learned = max(learned, n_whl)
         if learned:
             p.samples = self.prior.samples + learned

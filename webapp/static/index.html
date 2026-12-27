@@ -144,6 +144,9 @@
 
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 8px 0 0; font-size: 14px; }
+  .kv dt { opacity: .65; }
+  .kv dd { margin: 0; text-align: right; }
 </style>
 </head>
 <body>
@@ -237,6 +240,11 @@
       <div class="empty" id="lapEmpty">No laps yet. Laps count at the start line.</div>
       <div class="hint" id="rec"></div>
     </div>
+
+    <div class="card" id="statsCard" hidden>
+      <h2>Statistics</h2>
+      <dl class="kv" id="statList"></dl>
+    </div>
   </div>
 </main>
 
@@ -282,6 +290,10 @@
     $("map").textContent = "Track map: " + (s.map_ready ? "ready" : "learning")
       + (s.racing_line ? " · racing line on" : "");
     $("truth").textContent = s.sim_laps == null ? "" : `Simulator check: ${s.sim_laps} laps, ${s.sim_off_track} off-track`;
+    // The real car sends its statistics (tools/race_car.py --web); the simulator does not.
+    $("statsCard").hidden = !s.stats;
+    if (s.stats) $("statList").innerHTML = s.stats.map(([k, v]) =>
+      `<dt>${String(k).replace(/</g, "&lt;")}</dt><dd class="num">${String(v).replace(/</g, "&lt;")}</dd>`).join("");
     $("wheelV").textContent = Math.round(s.wheel) + "%";
     $("speedV").textContent = Math.round(s.speed) + "%";
     const w = s.wheel - 50, wb = $("wheelBar");

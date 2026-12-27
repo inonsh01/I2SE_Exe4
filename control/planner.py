@@ -55,6 +55,7 @@ class PlannerConfig:
     # Racing line: within the corridor, the line that asks least of the car - each point's
     # curvature against the car's limit on that side (a weak left counts more), starting
     # along the car's heading. Outside - apex - outside follows from that by itself.
+    racing_line: bool = True            # False: drive on the guide line itself (no cutting bends)
     line_iters: int = 8                 # re-solves (sides of the bends, the corridor's edges)
     line_ridge: float = 1e-3            # pull toward the guide where the line is free
     line_peak: float = 0.0              # reweighting toward the sharpest point (0 = least squares;
@@ -377,7 +378,10 @@ class Planner:
             # camera sees (so a small error in where we are on the map cannot bend it).
             s_end = np.hypot(*guide[0]) + float(np.hypot(*np.diff(guide, axis=0).T).sum())
             end_off = float(memory.race_offset_ahead(np.array([s_end]))[0])
-        line, _ = self.racing_line(guide, normals, left, right, end_off)
+        if c.racing_line:
+            line, _ = self.racing_line(guide, normals, left, right, end_off)
+        else:
+            line = guide
         k = curvature_along(line, c.curv_window_m)
         return Plan(guide=guide, line=line, left=left, right=right, curvature=k,
                     speed=self.speed(line, k, speed_now, memory), too_sharp=bool((np.abs(k) > self.k_limit(k)).any()),

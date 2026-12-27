@@ -64,6 +64,15 @@ class TrackMemory:
         self._cand = None               # length of the last lap, until two laps agree
         self.race_off = None            # racing line: offset from the road middle per bin (m, + = right)
         self.race_curv = None           # its curvature per bin (1/m)
+        # A course map from a photo: the lap does not start where the car does - the car finds
+        # where it is on the map from the bends it drove (locate), and s is the map position.
+        self.fixed = False
+        self.scale = 1.0                # map meters per driven meter
+        self._map_th = None             # the map's heading along the lap (rad)
+        self._dr_s: list[float] = []    # driving since the car was last lost: distance, turn
+        self._dr_th: list[float] = []
+        self._locate_n = 0
+        self._lap_i = 0
 
     # Recording ------------------------------------------------------------------
     def update(self, ds: float, dtheta: float, start_line: bool, start_dist: float,
@@ -71,6 +80,9 @@ class TrackMemory:
         """Call every frame: the motion since the last frame and what perception sees.
         start_since: the start line was crossed this far back (a start point known late)."""
         c = self.cfg
+        if self.fixed:
+            self._update_fixed(max(ds, 0.0), dtheta, trouble, off_track)
+            return
         self.s += max(ds, 0.0)
         self._th += dtheta
         self._rec_s.append(self.s)
@@ -159,9 +171,155 @@ class TrackMemory:
         if abs(k_now - k_map) > c.check_tol:
             self.sure = False
 
+    # A saved course map (control/course_map.py) -----------------------------------
+    def load_map(self, course_map: dict):
+        """Know the track before driving: its length and bends from a mapping session, and the
+        grip per stretch that earlier runs learned. The lap starts at the start point - the
+        car must start where the mapping session started. Driving checks the map as always:
+        if the bends do not match, the car drives without it."""
+        c = self.cfg
+        self.length = float(course_map["length_m"])
+        k = np.asarray(course_map["curvature"], float)
+        src = np.arange(len(k)) * self.length / len(k)
+        n = int(np.ceil(self.length / c.bin_m)) + 1
+        self.curv = np.interp(np.arange(n) * c.bin_m, src, k, period=self.length)
+        n_seg = int(np.ceil(self.length / c.seg_m)) + 1
+        grip = course_map.get("grip")
+        self.grip = (np.clip(np.asarray(grip, float), c.grip_min, c.grip_max)
+                     if grip is not None and len(grip) == n_seg else np.ones(n_seg))
+        self._cand = None
+        self.race_off = self.race_curv = None
+        self.lap, self.sure = 0, False          # known from the first pass of the start point
+
+    def load_fixed_map(self, course_map: dict, at_start: bool = True):
+        """A course map from a photo. at_start: the car starts at the map's start point
+        (marked on the map's picture), so it knows where it is from the first meter; else it
+        locates itself while driving. Either way the position is corrected as it drives, and
+        when the bends stop matching it locates again."""
+        self.load_map(course_map)
+        self.fixed = True
+        self._misfit = 0
+        if at_start:
+            self.s, self.sure, self.lap = 0.0, True, 1
+        k = self.curv
+        self._map_th = np.concatenate([[0.0], np.cumsum(k[:-1]) * self.cfg.bin_m])
+
+    # Locating on a photo map ------------------------------------------------------
+    loc_window_m = 1.6                  # compare this much of the last driving with the map
+    loc_scales = np.linspace(0.70, 1.40, 15)
+    loc_every = 5                       # frames between searches
+    track_every = 10                    # once located: re-check nearby this often
+    track_near_m = 0.30
+
+    def _update_fixed(self, ds, dth, trouble, off_track):
+        c = self.cfg
+        if off_track:                               # the bends around an off-track say nothing
+            self._dr_s, self._dr_th = [], []
+        else:
+            self._dr_s.append((self._dr_s[-1] if self._dr_s else 0.0) + ds)
+            self._dr_th.append((self._dr_th[-1] if self._dr_th else 0.0) + dth)
+            if len(self._dr_s) > 3000:
+                del self._dr_s[:1000], self._dr_th[:1000]
+        self._locate_n += 1
+        if self.sure:
+            self.s += ds * self.scale
+            seg = int((self.s % self.length) / c.seg_m)
+            if trouble:
+                self._trouble.add(seg)
+            if off_track:
+                self._off.add(seg)
+            lap_i = int(self.s // self.length)
+            if lap_i > self._lap_i:                 # a whole lap on the map: learn the grip
+                self._lap_i = lap_i
+                for i in range(len(self.grip)):
+                    f = c.grip_off if i in self._off else c.grip_down if i in self._trouble else c.grip_up
+                    self.grip[i] *= f
+                np.clip(self.grip, c.grip_min, c.grip_max, out=self.grip)
+                self._trouble, self._off = set(), set()
+            if self._locate_n % self.track_every == 0:
+                self._locate(near=True)
+        elif self._locate_n % self.loc_every == 0:
+            self._locate(near=False)
+
+    def _fit(self, scales):
+        """For each map place and scale: how well the last driving's turn fits the map's.
+        Returns (err (places, scales), window driven) or None."""
+        s, th = np.array(self._dr_s), np.array(self._dr_th)
+        w = self.loc_window_m
+        if len(s) < 20 or s[-1] - s[0] < w:
+            return None
+        u = np.linspace(s[-1] - w, s[-1], 48)
+        t = np.interp(u, s, th)
+        t = t - t[0]
+        if np.abs(np.diff(t)).sum() < np.radians(60):   # a straight says nothing about where we are
+            return None
+        b = self.cfg.bin_m
+        nb = len(self.curv)
+        ext = np.concatenate([self._map_th, self._map_th + self._map_th[-1] + self.curv[-1] * b,
+                              self._map_th + 2 * (self._map_th[-1] + self.curv[-1] * b)])
+        errs = np.empty((nb, len(scales)))
+        for j, sc in enumerate(scales):
+            pos = (u - u[0]) * sc / b
+            idx = np.arange(nb)[:, None] + pos[None, :]
+            m = np.interp(idx.ravel(), np.arange(len(ext)), ext).reshape(idx.shape)
+            m = m - m[:, :1]
+            gain = np.clip((m @ t) / np.maximum((m * m).sum(1), 1e-9), 0.8, 1.25)
+            errs[:, j] = np.sqrt(np.mean((m * gain[:, None] - t[None]) ** 2, axis=1))
+        return errs, w
+
+    def _locate(self, near: bool):
+        """Where on the map is the car: the turn of the last stretch driven against the map's
+        at every place and scale. Not located: the place that fits clearly best (better than
+        anywhere 40 cm or more away). Located: the best place near where we think, which
+        corrects the position bit by bit."""
+        f = self._fit(self.loc_scales)
+        if f is None:
+            return
+        err, w = f
+        b, L = self.cfg.bin_m, self.length
+        nb = len(self.curv)
+        e_pl = err.min(1)
+        i0 = int(np.argmin(e_pl))
+        if near:
+            start_now = (self.s - w * self.scale) % L / b            # where the window starts on the map
+            dist = np.abs((np.arange(nb) - start_now + nb / 2) % nb - nb / 2) * b
+            e_near = np.where(dist <= self.track_near_m, e_pl, np.inf)
+            j = int(np.argmin(e_near))
+            if e_near[j] < 0.3:
+                sc = float(self.loc_scales[int(np.argmin(err[j]))])
+                target = j * b + w * sc
+                d = (target - self.s % L + L / 2) % L - L / 2
+                self.s += 0.5 * d                                     # halfway: smooth
+                self.scale = 0.8 * self.scale + 0.2 * sc
+                self._misfit = 0
+            else:
+                self._misfit += 1
+                if self._misfit >= 6:                                 # ~2 s nothing fits here: lost
+                    self.sure = False
+            return
+        e0 = e_pl[i0]
+        dist = np.abs((np.arange(nb) - i0 + nb / 2) % nb - nb / 2) * b
+        far = e_pl[dist > 0.4]
+        if e0 > 0.25 or not len(far) or e0 > 0.55 * far.min():
+            return
+        sc0 = float(self.loc_scales[int(np.argmin(err[i0]))])
+        self.scale = sc0
+        self.s = i0 * b + w * sc0
+        self._lap_i = int(self.s // L)
+        self.sure = True
+        self.lap = max(self.lap, 1)
+
+    def learned(self) -> dict:
+        """What this run learned, to save with the course map: the grip per stretch."""
+        return {} if self.grip is None else {"grip": np.round(self.grip, 3).tolist()}
+
     # Queries --------------------------------------------------------------------
     def known(self) -> bool:
         return self.sure and self.curv is not None
+
+    def where(self) -> float | None:
+        """The car's place on a located map (m from the map's start), or None."""
+        return float(self.s % self.length) if self.known() else None
 
     def curv_at(self, s: np.ndarray) -> np.ndarray:
         idx = np.clip(np.round(np.asarray(s) / self.cfg.bin_m).astype(int) % len(self.curv), 0, len(self.curv) - 1)

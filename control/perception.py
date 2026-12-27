@@ -490,6 +490,25 @@ class Perception:
         on = mask[rows, cols] | mask[rows, np.maximum(cols - 1, 0)] | mask[rows, np.minimum(cols + 1, mask.shape[1] - 1)]
         return float(on.mean()) > c.solid_duty
 
+    def _path_is_solid(self, path, con, idx, all_pts, all_peaks) -> bool:
+        """Is the marking under the path's near part (where dashes are sharp) continuous?"""
+        c = self.cfg
+        if path is None or len(path) < 2 or idx is None or not len(idx):
+            return False
+        pk = float(np.median(all_peaks[idx]))
+        mask = con >= 0.5 * pk
+        seg = np.hypot(*np.diff(path, axis=0).T)
+        s = np.concatenate([[0.0], np.cumsum(seg)])
+        u = np.arange(0.0, s[-1], c.bev_res_m)
+        xs, ys = np.interp(u, s, path[:, 0]), np.interp(u, s, path[:, 1])
+        near = (ys <= c.solid_check_max_y_m) & (ys >= self.ys[-1])
+        if near.sum() * c.bev_res_m < c.solid_check_min_m:
+            return False
+        cols, rows = self._col(xs[near]), self._row(ys[near])
+        Wd = mask.shape[1]
+        on = mask[rows, cols] | mask[rows, np.maximum(cols - 1, 0)] | mask[rows, np.minimum(cols + 1, Wd - 1)]
+        return float(on.mean()) > c.solid_duty
+
     def _line_conf(self, n_in, p, rms, poly, steep_penalty=True):
         """n_in dashes support the line; p = all supporting points (dashes + streak pieces)."""
         span = float(np.hypot(np.ptp(p[:, 0]), np.ptp(p[:, 1])))   # length of line covered by data
@@ -727,6 +746,11 @@ class Perception:
             all_el = np.concatenate([elongs, W[:, 4]])
             strong = np.arange(len(all_pts)) < len(pts)
             path_res = self._fit_path(all_pts, all_dirs, all_el, self._path if prior is not None else None, strong)
+            if path_res is not None and self._path_is_solid(path_res["path"], con, path_res.get("idx"), all_pts,
+                                                             np.concatenate([peaks, W[:, 5]])):
+                # The path runs along one unbroken marking: a border (blurred far dashes may
+                # extend a dashed line, but near the car a dashed line has gaps).
+                path_res = None
             if path_res is not None and path_res["conf"] >= conf_shape:
                 idx = path_res["idx"]
                 inliers = np.zeros(len(pts), bool)

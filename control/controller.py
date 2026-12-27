@@ -43,6 +43,21 @@ class ControllerConfig:
     lookahead_min_m: float = 0.18
     lookahead_max_m: float = 0.35
     lookahead_curv_gain: float = 0.08   # shorter lookahead as |curvature| grows
+    # The car points far away from the line's direction (course 2, second bend: 45 deg off,
+    # a far aim turns back too slowly and the car crosses the border first): steer harder
+    # toward the line's direction - from head_steer_from (rad) on, full lock at head_full.
+    # (Aiming closer instead was tried: it reacts to a few cm sideways in front of the car,
+    # full lock the wrong way.)
+    head_steer_from: float = 0.44       # 25 deg
+    head_full: float = 0.79             # 45 deg; head_steer_from >= head_full: off
+    # Steer at least as hard as the bend right in front needs (the planned line's curvature
+    # over its first curv_ff_m); 0 = off. Tried with a closer lookahead on the real car's
+    # course 2 recording and in the simulator: no better (and a close lookahead jerked to full
+    # lock on stray line points), so off.
+    curv_ff: float = 0.0
+    curv_ff_m: float = 0.18
+    # Steer by the car's measured steering table (CarProfile.steer_table) once it has one.
+    use_steer_table: bool = True
     # Speed (Speed %); the speed along the line is planned by control/planner.py.
     speed_max: float = 100.0            # no fixed limit: the speed plan slows down where needed
     speed_preview_m: float = 0.40       # curvature preview for the lookahead
@@ -53,6 +68,13 @@ class ControllerConfig:
     lock_frames: int = 3                # ...in this many frames in a row
     wait_creep_frames: int = 50         # still not locked after this long: creep forward for a better view
     lost_conf: float = 0.15
+    # Turning on time (the car's delay, latency_s, is ~0.23 s: ~6 cm at its slowest):
+    steer_predict: float = 0.0          # steer for where the car will be after the delay (0 = off:
+                                        # in the simulator it cut bends - 80 off-tracks against 59)
+    lost_lock_from: float = 20.0        # lost the line while steering more than this off straight:
+                                        # full lock that way (the bend is at least that tight); 0 = off
+    tight_curv: float = 6.0             # a bend this sharp ahead (1/m; radius < 17 cm) ...
+    tight_speed: float = 0.0            # ... caps the speed here before it (Speed %; 0 = off)
     lost_speed: float = 25.0            # first frames of LOST
     crawl_speed: float = 14.0           # after lost_crawl_frames of LOST
     lost_crawl_frames: int = 10
@@ -105,6 +127,7 @@ class Controller:
     def apply_car(self, car: CarProfile):
         """Use (learned) car numbers for steering and planning, within sane limits."""
         c, pc = self.cfg, self.planner.cfg
+        self.car = car
         c.max_steer_deg = float(np.clip(car.max_steer_deg(c.wheelbase_m), 10.0, 45.0))
         self.max_steer_left_deg = float(np.clip(car.max_steer_left_deg(c.wheelbase_m), 5.0, 45.0))
         c.steer_trim = float(np.clip(car.steer_trim, -15.0, 15.0))
@@ -133,11 +156,56 @@ class Controller:
         yr = y + c.camera_forward_m              # point relative to the rear axle
         ld = float(np.hypot(x, yr))
         alpha = np.arctan2(x, yr)
+        car = getattr(self, "car", None)
+        if c.use_steer_table and car is not None and car.has_table():
+            # The arc through the point, and the Wheel % that the car was MEASURED to turn
+            # that tight with (not what a straight-line model says).
+            return car.wheel_for_curv(float(2 * np.sin(alpha) / max(ld, 1e-3)))
         delta = np.arctan(2 * c.wheelbase_m * np.sin(alpha) / max(ld, 1e-3))
         # Each side by its own strength: a left turn needs more Wheel % on a car that
         # turns wider to the left.
         side = c.max_steer_deg if delta >= 0 else self.max_steer_left_deg
         return float(np.clip(50 + 50 * delta / np.radians(side) + c.steer_trim, 0, 100))
+
+    @staticmethod
+    def _heading_off(line: np.ndarray) -> float:
+        """Where the line goes relative to where the car points (rad, + = to the right): the
+        direction of the line over its first ~12 cm."""
+        sarc = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))])
+        j = int(np.searchsorted(sarc, 0.12))
+        if j < 2 or j >= len(line):
+            return 0.0
+        dx, dy = line[j] - line[0]
+        return float(np.arctan2(dx, max(dy, 1e-6)))
+
+    def _wheel_for_curvature(self, line, k_s, sarc, span_m: float) -> float | None:
+        """Wheel % for an arc as curved as the planned line right in front of the car (the
+        median of the planner's smooth curvature over its first span_m; + = bends right)."""
+        c = self.cfg
+        near = (sarc >= 0.02) & (sarc <= span_m)
+        if near.sum() < 3:
+            return None
+        k = float(np.median(k_s[near]))
+        self.debug_ff_k = k
+        delta = np.arctan(c.wheelbase_m * k)
+        side = c.max_steer_deg if delta >= 0 else self.max_steer_left_deg
+        return float(np.clip(50 + 50 * delta / np.radians(side) + c.steer_trim, 0, 100))
+
+    def _predict(self, line: np.ndarray, d: float) -> np.ndarray:
+        """The line (camera frame: X right, Y forward) as seen after the rear axle drives
+        d meters on along the arc the current steering makes."""
+        c = self.cfg
+        side = c.max_steer_deg if self.wheel - c.steer_trim >= 50 else self.max_steer_left_deg
+        delta = (self.wheel - 50 - c.steer_trim) / 50 * np.radians(side)
+        k = np.tan(delta) / c.wheelbase_m                      # + = right
+        phi = k * d
+        if abs(k) < 1e-6:
+            dx, dy = 0.0, d
+        else:
+            dx, dy = (1 - np.cos(phi)) / k, np.sin(phi) / k
+        px, py = line[:, 0] - dx, line[:, 1] + c.camera_forward_m - dy
+        cs, sn = np.cos(phi), np.sin(phi)
+        return np.stack([px * cs - py * sn, px * sn + py * cs - c.camera_forward_m], axis=1)
 
     @staticmethod
     def _line_points(st: TrackState):
@@ -179,6 +247,7 @@ class Controller:
         # from the rear axle, within the seen range.
         ld = float(np.clip(c.lookahead_max_m / (1 + c.lookahead_curv_gain * kappa),
                            c.lookahead_min_m, c.lookahead_max_m))
+
         dist = np.hypot(line[:, 0], line[:, 1] + c.camera_forward_m)
         # Only the part of the line ahead of the point nearest the car: a line that
         # starts beside the car must never pull the goal there.
@@ -186,7 +255,29 @@ class Controller:
         ahead = np.nonzero(dist[i0:] >= ld)[0]
         j = i0 + int(ahead[0]) if len(ahead) else len(line) - 1
         x_goal, y_goal = line[j]
+        if c.steer_predict > 0 and self.speed > 0:
+            # The command acts after the delay: by then the car has gone on along its
+            # current arc. Steer for the line as seen from there.
+            pc = self.planner.cfg
+            d = c.steer_predict * self.speed / pc.speed_pct_per_mps * pc.lag_s
+            pred = self._predict(line, d)
+            dist_p = np.hypot(pred[:, 0], pred[:, 1] + c.camera_forward_m)
+            i0p = int(np.argmin(dist_p))
+            ahead_p = np.nonzero(dist_p[i0p:] >= ld)[0]
+            jp = i0p + int(ahead_p[0]) if len(ahead_p) else len(pred) - 1
+            x_goal, y_goal = pred[jp]
         new_wheel = self._wheel_for_point(float(x_goal), float(y_goal))
+        head = self._heading_off(line)
+        if c.head_steer_from < c.head_full and abs(head) > c.head_steer_from:
+            share = min(1.0, (abs(head) - c.head_steer_from) / (c.head_full - c.head_steer_from))
+            lock = 100.0 if head > 0 else 0.0
+            hw = new_wheel + share * (lock - new_wheel)                   # toward full lock that way
+            if (hw - 50) * (lock - 50) > 0 and abs(hw - 50) > abs(new_wheel - 50):
+                new_wheel = hw
+        if c.curv_ff > 0:
+            ff = self._wheel_for_curvature(line, k_s, sarc, c.curv_ff_m)
+            if ff is not None and (ff - 50) * (new_wheel - 50) >= 0 and abs(ff - 50) > abs(new_wheel - 50):
+                new_wheel = 50 + c.curv_ff * (ff - 50) + (1 - c.curv_ff) * (new_wheel - 50)
         # Trust a weak measurement less: move only part of the way toward its steering.
         trust = float(np.clip(conf / c.conf_full, 0.3, 1.0))
         self.wheel += trust * (new_wheel - self.wheel)
@@ -201,6 +292,8 @@ class Controller:
             self._track_head = float(np.arctan2(dx, dy))
 
         # Speed: the planner's speed, lower for low confidence; accelerate smoothly.
+        if c.tight_speed > 0 and kappa > c.tight_curv:
+            cap = min(cap, c.tight_speed)                     # a tight bend ahead: in at the slowest
         target = min(plan.speed * float(np.clip(conf / c.conf_full, 0.4, 1.0)), cap)
         self.speed = min(target, self.speed + c.speed_rate_up)            # brake at once, accelerate smoothly
         self.debug = {"lookahead": ld, "kappa": kappa, "goal": (float(x_goal), float(y_goal)),
@@ -312,6 +405,8 @@ class Controller:
         # A line guessed from the edge fits (no road guide either) is not followed as a
         # line: in a bend it points the wrong way. Crawl on as when lost.
         if (not st.has_line() or st.line_conf < c.lost_conf or st.line_source in ("hold", "edges")):
+            if c.lost_lock_from > 0 and self.state != self.LOST and abs(self.wheel - 50) > c.lost_lock_from:
+                self.wheel = 100.0 if self.wheel > 50 else 0.0   # lost in a bend: full lock that way
             self.state = self.LOST
             self._lost += 1
             cap = c.lost_speed if self._lost < c.lost_crawl_frames else c.crawl_speed
