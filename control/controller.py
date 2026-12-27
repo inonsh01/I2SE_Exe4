@@ -50,6 +50,9 @@ class ControllerConfig:
     # full lock the wrong way.)
     head_steer_from: float = 0.44       # 25 deg
     head_full: float = 0.79             # 45 deg; head_steer_from >= head_full: off
+    head_dash_m: float = 0.14           # only with a dash seen this close: the line is drawn straight back from
+                                        # the first dash seen, and when that one is already inside the bend, the
+                                        # direction near the car is made up (full lock on the line, off the road)
     # Steer at least as hard as the bend right in front needs (the planned line's curvature
     # over its first curv_ff_m); 0 = off. Tried with a closer lookahead on the real car's
     # course 2 recording and in the simulator: no better (and a close lookahead jerked to full
@@ -285,6 +288,9 @@ class Controller:
             x_goal, y_goal = pred[jp]
         new_wheel = self._wheel_for_point(float(x_goal), float(y_goal))
         head = self._heading_off(line)
+        if (self.state == self.NORMAL and st.dashes is not None and len(st.dashes)
+                and np.hypot(*st.dashes.T).min() > c.head_dash_m):
+            head = 0.0
         if c.head_steer_from < c.head_full and abs(head) > c.head_steer_from:
             share = min(1.0, (abs(head) - c.head_steer_from) / (c.head_full - c.head_steer_from))
             lock = 100.0 if head > 0 else 0.0

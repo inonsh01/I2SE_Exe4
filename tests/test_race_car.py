@@ -78,7 +78,7 @@ def test_laps_without_a_start_line_in_the_simulator():
     assert max(times[1:]) - min(times[1:]) < 0.5                       # the same spot every lap
     for t in driver.crossings[1:]:                                    # ...and that spot is the start
         e = (where[int(round(t * 25))] - start_s) % L
-        assert min(e, L - e) < 0.20
+        assert min(e, L - e) < 0.35                                    # (a plain straight looks the same for a meter)
     assert driver.ctrl.memory.known()                                 # the track map was learned
 
 

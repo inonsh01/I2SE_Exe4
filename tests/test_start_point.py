@@ -73,3 +73,19 @@ def test_turn_running_ahead_of_the_distance_still_ends_the_lap():
             ends.append((round(sp.t_at_start * 25), sp.how))
     assert [i for i, _ in ends] == [200, 400]
     assert ends[1][1] == "view"
+
+
+def test_look_alike_views_on_a_straight_end_the_lap_near_a_whole_turn():
+    """The start is on a plain straight where 1.2 m look the same (+-1% noise): the picture alone
+    would pick any of these places."""
+    rng, ends = np.random.default_rng(0), []
+    plain = view(0).astype(float)
+    sp = StartPoint()
+    sp.start(view(0))
+    for i in range(1, int(3.6 * LAP_FRAMES)):
+        near = min(i % LAP_FRAMES, LAP_FRAMES - i % LAP_FRAMES) <= 30
+        frame = np.clip(plain + rng.normal(0, 12, plain.shape), 0, 255).astype(np.uint8) if near else view(i)
+        if sp.update(frame, STEP, 2 * np.pi / LAP_FRAMES, t=i / 25):
+            ends.append(round(sp.t_at_start * 25))
+    assert len(ends) == 3
+    assert all(abs(e - k * LAP_FRAMES) <= 8 for k, e in enumerate(ends, 1))      # within 16 cm

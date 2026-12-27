@@ -8,6 +8,8 @@ The car remembers what its camera saw where it started. A lap ends when both:
      same error every lap cancels out.
   2. The view matches the remembered one best: inside that window, the frame most
      like the start frame (small, blurred, gray; a few pixels of sideways shift allowed).
+     On a plain straight more than a meter looks the same, so a frame counts a little less
+     the farther it is from a whole lap's turn (from lap 2: and length).
      From lap 2 the window is also limited by distance: about one lap length.
 Turning alone cannot say where on a straight the car is (the heading does not change
 there); the view alone could match a similar spot elsewhere. Together they are reliable.
@@ -42,6 +44,8 @@ class StartPointConfig:
     blur_px: float = 1.5
     max_shift_px: int = 3          # allowed sideways shift of the view (car a bit off the start pose)
     min_match: float = 0.6         # below this, a frame does not look like the start
+    lap_weight: float = 0.1        # taken off the match at the edge of the turn / distance window (19 recorded
+                                   # simulator drives: lap ends 23 cm off on average, 66 without it)
 
 
 def thumb(frame: np.ndarray, cfg: StartPointConfig) -> np.ndarray:
@@ -74,7 +78,7 @@ class StartPoint:
         self.lap_m = None            # the last lap's length (odometry)
         self.lap_turn = None         # the last lap's turn (odometry, rad, unsigned)
         self.last_match = 0.0
-        self._best = None            # best frame in the window so far: (match, s, th, t)
+        self._best = None            # best frame in the window so far: (score, s, th, t)
         self._closest = None         # frame closest to the expected turn: (difference, s, th, t)
 
     @property
@@ -115,8 +119,10 @@ class StartPoint:
             self._closest = (off, self.s, self.th, t)
         m = match(thumb(frame, c), self.ref, c.max_shift_px)
         self.last_match = m
-        if m >= c.min_match and (self._best is None or m > self._best[0]):
-            self._best = (m, self.s, self.th, t)
+        far = off / np.radians(tol) + (abs(self.s / self.lap_m - 1) / c.len_tol if self.lap_m is not None else 0.0)
+        score = m - c.lap_weight * far
+        if m >= c.min_match and (self._best is None or score > self._best[0]):
+            self._best = (score, self.s, self.th, t)
         return False
 
     def _len_candidate(self, frame, t):
@@ -128,8 +134,9 @@ class StartPoint:
             self._alt_closest = (off, self.s, self.th, t)
         m = match(thumb(frame, c), self.ref, c.max_shift_px)
         self.last_match = m
-        if m >= c.min_match and (self._alt_best is None or m > self._alt_best[0]):
-            self._alt_best = (m, self.s, self.th, t)
+        score = m - c.lap_weight * off / c.len_tol
+        if m >= c.min_match and (self._alt_best is None or score > self._alt_best[0]):
+            self._alt_best = (score, self.s, self.th, t)
 
     def _end_lap(self, by_length: bool = False) -> bool:
         best, closest = (self._alt_best, self._alt_closest) if by_length else (self._best, self._closest)

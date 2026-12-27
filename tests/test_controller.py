@@ -116,3 +116,18 @@ def test_goal_is_ahead_even_if_the_line_starts_beside_the_car():
     c = Controller()
     wheel, _ = drive(c, state(path), 10)
     assert wheel < 50                                     # steers left, toward the line ahead, not right
+
+
+def test_full_lock_needs_a_dash_seen_close_to_the_car():
+    """The line is drawn straight back from the first dash seen. When that one is already inside the
+    bend, the part near the car is made up: a car that is on the line must not steer full lock."""
+    wheels = []
+    for first_dash_m in (0.10, 0.18):
+        s = np.arange(0.0, 0.35, 0.01)
+        a = np.radians(47)
+        st = state(np.stack([-0.08 + s * np.sin(a), 0.06 + s * np.cos(a)], axis=1))
+        st.dashes = np.array([(0.0, first_dash_m), (0.05, first_dash_m + 0.05)])
+        c = Controller()
+        drive(c, state(arc(0)), 10)
+        wheels.append(drive(c, st, 5)[0])
+    assert wheels[0] > wheels[1] + 10
