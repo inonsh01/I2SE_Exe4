@@ -84,15 +84,18 @@ python -m webapp.server                   # the same race from your phone (open 
 **The real car.** Join the car's WiFi first (it has no internet). There are two drivers:
 
 ```bash
-# race_car.py: the main race driver (3 laps and stop, lap clock, phone web app)
-python tools/race_car.py --course 2 --no-hold              # G starts, SPACE stops, Q quits
-python tools/race_car.py --course 2 --no-hold --web        # also watch and control it from a phone
-python tools/race_car.py --course 2 --max-speed 20         # slower and surer
+# race_car.py: the main race driver. One command; everything else is set in its window
+python tools/race_car.py                                   # pick the course, speed, laps... then START
+python tools/race_car.py --web                             # also watch and control it from a phone
 
 # car_race.py: the second driver, built on a map of the road edges and a path search
 python tools/car_race.py                                   # one minute, SPACE = start / emergency stop
 python tools/car_race.py --sim                             # try it on the simulated pink board
 ```
+
+The race window shows the camera with the line it follows and a lap clock, and a settings panel: course,
+direction, speed cap, laps, start by button or by holding G, bend hold and turn-in, then START / STOP /
+NEW RUN (a fresh recording with the same settings), Remote and Quit. Settings lock while the car drives.
 
 Every run is recorded under `recordings/`: the camera video, an overlay video and a CSV of
 `time, frame, wheel, speed, state, ...`. That folder is kept out of git because the videos show people.
@@ -141,6 +144,32 @@ generated tracks: 0 off-track on all 12, 57 laps in total in one 60 s race each.
 
 *Leaving the track* means crossing the outer edges; crossing the dashed line is allowed. **Wheel %**: 0–100,
 50 = straight, above 50 = right. **Speed %**: 0–100, forward. Full requirements: [docs/SRS.md](docs/SRS.md).
+
+## Roadmap
+
+**Done**
+
+| # | Task | Where |
+|---|---|---|
+| 1 | Problem, scope and requirements | this README, [SRS](docs/SRS.md) (v0.5, draft) |
+| 2 | Review of existing simulators | [simulator review](docs/research/simulator-review.md) |
+| 3 | Our own FPV simulator, matched to the measured car and camera | `sim/` |
+| 4 | Autonomous driving in the simulator: perception, planner, controller | `control/`, `tools/race_sim.py` |
+| 5 | Overlay on real FPV video: the line (yellow) + Wheel % / Speed % | `tools/overlay_video.py` |
+| 6 | Benchmark and testing strategy, ~100 tests | [testing](docs/testing.md), `tests/`, `tools/benchmark.py` |
+| 7 | The real car: measured, then driving by itself (3 laps in a row on the pink course) | `tools/race_car.py`, [calibration](docs/calibration.md) |
+| 8 | Races recorded: camera video, overlay video, CSV | `recordings/` (not in git: the videos show people) |
+| 9 | Race window with a settings panel, and a phone web app | `tools/race_panel.py`, `webapp/` |
+
+**Next**
+
+| # | Task | Why |
+|---|---|---|
+| 10 | Turn in on time at the sharpest right corners | the car still runs wide there sometimes, mostly the first time it meets the corner |
+| 11 | Course 3: the bend hold on the real car, and how tight the car turns left when slower | its two middle left bends are tighter than the car's left turn (~20 cm) |
+| 12 | Faster than 25% | every clean run so far was at 22–25% |
+| 13 | Recorded live demo in class | assignment |
+| 14 | Conclusions, and the SRS out of draft | assignment |
 
 ## Repository structure
 
