@@ -116,3 +116,23 @@ def test_goal_is_ahead_even_if_the_line_starts_beside_the_car():
     c = Controller()
     wheel, _ = drive(c, state(path), 10)
     assert wheel < 50                                     # steers left, toward the line ahead, not right
+
+
+def test_bend_hold_keeps_full_lock_slowly_until_the_line_is_back():
+    """Lost in a sharp right bend: full right at the hold speed through no line and no road,
+    then back to following once the dashed line is seen again."""
+    c = Controller(ControllerConfig(bend_hold_s=2.0, bend_hold_speed=18.0))
+    wheel, _ = drive(c, state(arc(9.0)), 40)
+    assert wheel > 75                                               # turning hard right on the line
+    for _ in range(30):                                             # 1.2 s: no line, no road
+        wheel, speed = c.step(state(None, road=False))
+        assert (wheel, speed) == (100.0, 18.0) and c.holding
+    wheel, _ = drive(c, state(arc(0.0)), 3)
+    assert not c.holding and c.state == Controller.NORMAL
+
+
+def test_bend_hold_ends_after_its_time():
+    c = Controller(ControllerConfig(bend_hold_s=1.0))
+    drive(c, state(arc(9.0)), 40)
+    drive(c, state(None, road=False), 40)                          # 1.6 s lost: longer than the hold
+    assert not c.holding

@@ -98,6 +98,13 @@ class ControllerConfig:
     corner_min_turn_deg: float = 35.0   # the sharp part must turn at least this much (not a wiggle)
     corner_hold_frames: int = 10        # after a lock, no lock the other way for this long (S-bends:
                                         # the guide's curvature flipped side frame to frame)
+    # Bend hold: lost the line while locked into a bend (lost_lock_from): keep that full lock,
+    # slowly, until the dashed line is seen again (line_conf >= bend_hold_conf) - through LOST,
+    # the road-middle guess and off-track recovery, which eased or straightened the steering
+    # in the middle of the U-turns (course 3, 20261227_203803: 13 exits). bend_hold_s = 0: off.
+    bend_hold_s: float = 0.0            # at most this long (then the usual recovery)
+    bend_hold_speed: float = 18.0       # Speed % while holding (below the race minimum on purpose)
+    bend_hold_conf: float = 0.5
     offtrack_from_bend: bool = True     # (simulator, 4 photo courses: the same laps and off-tracks)
     tight_curv: float = 6.0             # a bend this sharp ahead (1/m; radius < 17 cm) ...
     tight_speed: float = 0.0            # ... caps the speed here before it (Speed %; 0 = off)
@@ -173,6 +180,8 @@ class Controller:
         self._lost = 0             # frames in LOST
         self._last_side = 0.0      # where the line was last seen: +1 right, -1 left
         self._bend_wheel = 50.0    # the steering when last on the line (NORMAL) or locked (LOST)
+        self._hold_wheel, self._hold_frames = None, 0   # bend hold: the lock and how long so far
+        self.holding = False       # this frame is a bend hold (its speed may be below the race minimum)
         self._road_run = 0         # frames in a row in ROAD
         self._track_head = 0.0     # direction the track was going, relative to the car (rad, + = right)
         self.debug: dict = {}
@@ -403,6 +412,7 @@ class Controller:
             self.used_state = st
             self._locked, self._lock_count, self._wait = False, 0, 0
             self._bend_wheel, self._road_run = 50.0, 0
+            self._hold_wheel, self._hold_frames, self.holding = None, 0, False
             return self.wheel, self.speed
         self.used_state = st
 
@@ -430,6 +440,19 @@ class Controller:
                     self.wheel = 50.0
                 return self.wheel, self.speed
             self._locked = True
+
+        # Bend hold: locked into a bend and lost the line - keep the lock, slowly, until the
+        # dashed line is back (or for at most bend_hold_s).
+        self.holding = False
+        if self._hold_wheel is not None:
+            back = st.has_line() and st.line_source == "dashes" and st.line_conf >= c.bend_hold_conf
+            self._hold_frames += 1
+            if back or self._hold_frames > c.bend_hold_s * 25:
+                self._hold_wheel, self._hold_frames = None, 0
+            else:
+                self.state, self.holding = self.LOST, True
+                self.wheel, self.speed = self._hold_wheel, c.bend_hold_speed
+                return self.wheel, self.speed
 
         # Road: the dashed line is lost (typical inside a sharp bend, where the dashes
         # leave the view) or the view looks off-track, but the drivable road is still
@@ -484,6 +507,11 @@ class Controller:
                 ref = self._bend_wheel                          # a brief road guess: not the bend's way
             if c.lost_lock_from > 0 and self.state != self.LOST and abs(ref - 50) > c.lost_lock_from:
                 self.wheel = 100.0 if ref > 50 else 0.0         # lost in a bend: full lock that way
+                if c.bend_hold_s > 0:
+                    self._hold_wheel, self._hold_frames, self.holding = self.wheel, 0, True
+                    self.state, self.speed = self.LOST, c.bend_hold_speed
+                    self._bend_wheel = self.wheel
+                    return self.wheel, self.speed
             self._bend_wheel = self.wheel
             self.state = self.LOST
             self._lost += 1

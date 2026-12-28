@@ -1,14 +1,18 @@
 """Autonomous driving on the real car: perception + controller drive, the human holds the switch.
 
-  python tools/race_car.py                                     # hold G to drive, 25% speed cap
-  python tools/race_car.py --max-speed 35 --car-profile recordings/car.json
-  python tools/race_car.py --no-hold                           # G starts, runs on its own (the race)
+  python tools/race_car.py                                     # everything else is set in the window
   python tools/race_car.py --dry-run --source clip.mp4         # try it without the car
   python tools/race_car.py --course 2 --map                    # mapping session: learn course 2's map
 
+The window: the camera on the left, a settings panel on the right (tools/race_panel.py):
+course, direction, speed cap, laps, how to start (the Start button, or hold G), bend hold,
+turn-in, then START / STOP / NEW RUN (a new recording, same settings), Remote and Quit.
+Settings change only before a run starts. The command-line options set the same things
+(for scripts and tests).
+
 Keys (click the window first, English layout):
-  hold G   drive (let go = stop)          --no-hold: press G once to start
-  SPACE    stop (ends a --no-hold run)    Q / ESC  stop and quit
+  G        start (Start-button mode) / hold G to drive (hold mode)
+  SPACE    stop the run               Q / ESC  stop and quit
   0 - 5    which course the car is on (while stopped): 1-5 = the known courses in
            courses/courses.json, 0 = an unknown course
   R        remote control on / off (the car stops at every switch):
@@ -60,6 +64,7 @@ from control.start_point import StartPoint  # noqa: E402
 from tools.car_remote import MAX_SPEED as REMOTE_MAX, SPEED_STEP, START_SPEED, update as remote_keys  # noqa: E402
 from tools.overlay_video import video_writer  # noqa: E402
 from webapp.live import LiveBoard  # noqa: E402
+from tools.race_panel import WIDTH as PANEL_W, Settings, Panel  # noqa: E402
 
 SIZE = (640, 360)      # perception works at this size
 FPS = 25               # the car's camera, for the recordings
@@ -290,7 +295,7 @@ class Driver:
         speed = min(speed, self.max_speed)
         if self.first_lap_speed and self.in_first_lap:
             speed = min(speed, self.first_lap_speed)   # the first lap: slow and sure, the later ones faster
-        if 0 < speed < self.min_move:
+        if 0 < speed < self.min_move and not self.ctrl.holding:   # (a bend hold is slow on purpose)
             speed = min(self.min_move, self.max_speed)   # a crawl the car cannot do: its slowest move
         if not self.start.started and ((drive and self.ctrl.state == self.ctrl.NORMAL)
                                        or (moving and not drive)):
@@ -429,6 +434,10 @@ def main():
     ap.add_argument("--turn-in", type=float, default=0.0, metavar="CM",
                     help="sharp right corners: full right when the corner is this close plus the distance "
                          "driven during the car's delay (try 7; 0 = off, control/controller.py corner_lead_m)")
+    ap.add_argument("--bend-hold", type=float, default=0.0, metavar="S",
+                    help="lost the line while locked into a bend: keep full lock, slowly (--bend-hold-speed), "
+                         "until the line is back, for at most S seconds (try 2; 0 = off)")
+    ap.add_argument("--bend-hold-speed", type=float, default=18.0, help="Speed %% while holding a bend (default 18)")
     ap.add_argument("--first-lap-speed", type=float, default=MIN_MOVE + 1,
                     help="Speed %% cap for the first lap (default: just above the slowest the car moves; "
                          "0 = the same as --max-speed)")
@@ -453,7 +462,8 @@ def main():
     ap.add_argument("--web", type=int, nargs="?", const=8000, default=None, metavar="PORT",
                     help="also show and control the race on the web app (phone or browser), port 8000: "
                          "live video, statistics, Start/Stop, manual, course, EMERGENCY STOP")
-    ap.add_argument("--no-hold", action="store_true", help="G starts the run; no need to keep holding it")
+    ap.add_argument("--hold", action="store_true", help="drive only while G (or the Drive button) is held")
+    ap.add_argument("--no-hold", action="store_true", help="(the default now) the Start button or G starts the run")
     ap.add_argument("--cam-height", type=float, default=CAM_HEIGHT_M, help="camera lens above the floor, meters")
     ap.add_argument("--car-profile", default=None, help="learned car (JSON): loaded at the start, saved at the end")
     ap.add_argument("--dry-run", action="store_true", help="send to this computer, not to the car")
@@ -461,7 +471,7 @@ def main():
     ap.add_argument("--out", default="recordings", help="root folder for the recordings")
     args = ap.parse_args()
     address = ("127.0.0.1", CAR_ADDRESS[1]) if args.dry_run else CAR_ADDRESS
-    hold = not args.no_hold
+    hold = args.hold and not args.no_hold
 
     courses, course = load_courses(), str(args.course)
     if course != "0" and course not in courses:
@@ -476,6 +486,7 @@ def main():
     driver.perc.cfg.view_edge_unknown = args.open_view_edge
     driver.first_lap_speed = args.first_lap_speed or None
     driver.ctrl.cfg.corner_lead_m = args.turn_in / 100
+    driver.ctrl.cfg.bend_hold_s, driver.ctrl.cfg.bend_hold_speed = args.bend_hold, args.bend_hold_speed
     if driver.ctrl.memory is not None:
         driver.ctrl.memory.cfg.race_line = args.race_line
 
@@ -489,6 +500,29 @@ def main():
             print(f"Racing with the course map {path} ({args.dir})")
 
     pick_course_map()
+    settings = Settings(course=course, direction=args.dir, max_speed=args.max_speed, laps=args.laps, hold=hold,
+                        bend_hold=args.bend_hold, turn_in=args.turn_in)
+
+    def apply_setting(key):
+        """A setting changed in the panel (or by a key): make the run use it."""
+        nonlocal course, hold
+        if key == "course":
+            course = settings.course
+            pick_course_map()
+        elif key == "direction":
+            args.dir = settings.direction
+            pick_course_map()
+        elif key == "max_speed":
+            args.max_speed = settings.max_speed
+        elif key == "laps":
+            args.laps = settings.laps
+        elif key == "hold":
+            hold = settings.hold
+        elif key == "bend_hold":
+            args.bend_hold = driver.ctrl.cfg.bend_hold_s = settings.bend_hold
+        elif key == "turn_in":
+            args.turn_in = settings.turn_in
+            driver.ctrl.cfg.corner_lead_m = settings.turn_in / 100
 
     out_dir = os.path.join(args.out, time.strftime("race_car_%Y%m%d_%H%M%S"))
     os.makedirs(out_dir)
@@ -508,11 +542,15 @@ def main():
     car.steer_reach = LEFT_REACH                       # see to_car_wheel
     video = CarVideo(args.source, size=SIZE)
     pygame.init()
-    screen = pygame.display.set_mode(SIZE)
+    win_h = max(SIZE[1], 400)
+    screen = pygame.display.set_mode((SIZE[0] + PANEL_W, win_h))
     pygame.display.set_caption("race car - click here")
     clock = pygame.time.Clock()
+    panel = Panel(SIZE[0], win_h, {"0": "unknown course", **{c: courses[c].get("name", c) for c in courses}},
+                  settings)
 
     started, start_t, last_t, k = False, None, None, 0
+    run_over, want_new = False, False                  # STOP pressed / NEW RUN pressed
     t_open = time.monotonic()                          # the recording's clock (runs in remote too)
     wheel, speed, drive, view = *STOP, False, None
     remote, r_wheel, r_speed, r_dir, last_loop = False, STOP[0], START_SPEED, "STOP", time.monotonic()
@@ -522,6 +560,22 @@ def main():
         while running:
             clock.tick(50)
             for event in pygame.event.get():
+                for action in panel.handle(event, locked=started or remote or args.map):
+                    if action[0] == "set":
+                        apply_setting(action[1])
+                    elif action[0] == "start" and not started:
+                        started, start_t = True, time.monotonic()
+                    elif action[0] == "drive" and action[1] and not started:
+                        started, start_t = True, time.monotonic()      # hold mode: the race clock starts
+                    elif action[0] == "stop":
+                        run_over = True
+                    elif action[0] == "new":
+                        want_new, running = True, False
+                    elif action[0] == "quit":
+                        running = False
+                    elif action[0] == "remote":
+                        remote, r_wheel, r_dir = not remote, STOP[0], "STOP"
+                        car.send(*STOP)
                 if event.type == pygame.QUIT:
                     running = False
                 elif event.type == pygame.KEYDOWN:
@@ -532,11 +586,11 @@ def main():
                     elif pygame.K_0 <= event.key <= pygame.K_9 and not drive and not remote and not args.map:
                         pick = str(event.key - pygame.K_0)
                         if (pick == "0" or pick in courses) and pick != course and not started:
-                            course = pick
-                            pick_course_map()
+                            settings.course = pick
+                            apply_setting("course")
                     elif event.key == pygame.K_d and not drive and not remote and not started:
-                        args.dir = "ccw" if args.dir == "cw" else "cw"
-                        pick_course_map()
+                        settings.direction = "ccw" if args.dir == "cw" else "cw"
+                        apply_setting("direction")
                     elif event.key == pygame.K_r:
                         remote, r_wheel, r_dir = not remote, STOP[0], "STOP"
                         car.send(*STOP)                # stop at every switch
@@ -544,8 +598,8 @@ def main():
                         r_speed = min(r_speed + SPEED_STEP, REMOTE_MAX)
                     elif remote and event.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
                         r_speed = max(r_speed - SPEED_STEP, 0)
-                    elif event.key == pygame.K_SPACE and not hold and not remote:
-                        running = False                # a --no-hold run ends on SPACE
+                    elif event.key == pygame.K_SPACE and started and not remote:
+                        run_over = True                # the run ends; the window stays (NEW RUN / Quit)
 
             held = pygame.key.get_pressed()
             web_auto = board is not None and board.wants_auto()
@@ -553,8 +607,8 @@ def main():
             if board is not None:
                 pick = board.take_track()
                 if pick is not None and pick != course and not started and not args.map:
-                    course = pick
-                    pick_course_map()
+                    settings.course = pick
+                    apply_setting("course")
                 if web_auto and not started:
                     started, start_t = True, time.monotonic()
                 if board.estop:
@@ -562,12 +616,13 @@ def main():
             ok, frame, t = video.read()
             elapsed = time.monotonic() - start_t if start_t else 0.0      # race time, from G
             run_t = time.monotonic() - t_open
-            drive = not remote and should_drive(hold, held[pygame.K_g], started, held[pygame.K_SPACE],
+            drive = not remote and should_drive(hold, held[pygame.K_g] or panel.drive_held, started,
+                                                held[pygame.K_SPACE] or run_over,
                                                 pygame.key.get_focused(), ok, elapsed, args.seconds)
             if ok:
                 last_ok = time.monotonic()
             if web_auto and not remote:                # Start on the page: drives without holding G
-                drive = ok and elapsed < args.seconds  # (a frame missing now and then: just this loop)
+                drive = ok and elapsed < args.seconds and not run_over   # (a frame missing now and then: just this loop)
                 if elapsed >= args.seconds:
                     board.end("race over")
                 elif time.monotonic() - last_ok > 1.0:
@@ -627,7 +682,8 @@ def main():
             else:
                 why = (f"{goal} LAPS DONE (Q to quit)" if finished else "TIME UP" if elapsed >= args.seconds
                        else "NO VIDEO" if not ok
-                       else "hold G to drive" if hold else "G to start, SPACE to stop" if not started else "STOPPED")
+                       else "hold G or DRIVE to drive" if hold and not run_over
+                       else "press START (or G)" if not started else "STOPPED")
                 text(shown, f"STOPPED - {why}", (15, 65), 0.8, (0, 0, 255))
             laps = driver.lap_times
             if driver.crossings:
@@ -644,12 +700,9 @@ def main():
                           else f"  [map {driver.course_dir}: locating]")
             elif course != "0" and not args.map:
                 label += "  [no map]"
-            if not drive and not args.map:
-                label += "  (D: direction)"
             if args.map:
                 label = f"MAPPING {label}  laps mapped {len(driver.mapper.laps)}  (Q to save and quit)"
-            text(shown, label + ("" if drive or args.map else "  (0-5 to change)"),
-                 (15, SIZE[1] - 15), 0.55, (255, 255, 255))
+            text(shown, label, (15, SIZE[1] - 15), 0.55, (255, 255, 255))
             driver.map.draw(shown)
             if args.dry_run:
                 text(shown, "DRY RUN - not sending to the car", (15, 135), 0.6, (0, 255, 255))
@@ -658,7 +711,11 @@ def main():
                 board.publish(shown, web_status(driver, stats, courses, course, args, wheel, speed, drive,
                                                 elapsed, run_t, out_dir))
             rgb = cv2.cvtColor(shown, cv2.COLOR_BGR2RGB)
+            screen.fill((0, 0, 0))
             screen.blit(pygame.image.frombuffer(rgb.tobytes(), SIZE, "RGB"), (0, 0))
+            over = run_over or finished or elapsed >= args.seconds
+            phase = "done" if over else "driving" if (drive or (started and not hold)) else "ready"
+            panel.draw(screen, locked=started or remote or args.map, phase=phase, remote=remote)
             pygame.display.flip()
     except KeyboardInterrupt:
         pass
@@ -680,6 +737,7 @@ def main():
               "ms_per_frame": round(float(np.mean(ms)), 1) if ms else None,
               "laps": len(driver.lap_times), "lap_times": driver.lap_times,
               "best_lap": min(driver.lap_times) if driver.lap_times else None, "lap_end": driver.how,
+              "settings": {k: v for k, v in vars(settings).items() if k != "extra"},
               "laps_goal": args.laps, "finished": bool(args.laps and len(driver.lap_times) >= args.laps),
               "total_s": race_clock(driver.lap_times, None, 0.0, args.laps)[0],
               "max_speed": args.max_speed, "cam_height_m": args.cam_height,
@@ -702,6 +760,16 @@ def main():
         json.dump(result, f, indent=2)
     print(json.dumps(result, indent=2))
     print("Saved in", out_dir)
+    if want_new:                                       # NEW RUN: the same program, same settings, new recording
+        keep = ["--first-lap-speed", f"{args.first_lap_speed:g}", "--bend-hold-speed", f"{args.bend_hold_speed:g}",
+                "--seconds", f"{args.seconds:g}", "--cam-height", f"{args.cam_height:g}", "--source", args.source,
+                "--out", args.out]
+        keep += [f for f, on in (("--dry-run", args.dry_run), ("--follow-map", args.follow_map),
+                                 ("--race-line", args.race_line), ("--open-view-edge", args.open_view_edge)) if on]
+        keep += ["--car-profile", args.car_profile] if args.car_profile else []
+        keep += ["--web", str(args.web)] if args.web else []
+        print("New run with the same settings...")
+        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *settings.args(), *keep])
 
 
 if __name__ == "__main__":
