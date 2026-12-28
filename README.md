@@ -7,14 +7,14 @@
 
 **Continuing the work on the real car? Start with [docs/HANDOFF.md](docs/HANDOFF.md).**
 
-### One full lap on the real car
+### The real car driving by itself
 
-![The real car driving one full lap of the pink course by itself](docs/media/one_lap.gif)
+![The real car driving the pink course by itself, from the start](docs/media/one_lap.gif)
 
-One lap of the pink course (course 2), driven by the car on its own, as its camera saw it:
-14.1 s at 23% speed (the second lap of run `race_car_20261227_213701`, at real speed; the
-picture is cropped to the board). Yellow: the line the car follows. Red: the road edges it
-sees. Wheel / Speed: the commands sent to the car.
+The car on the pink course (course 2), driving on its own from a standing start, as its
+camera saw it: 10.6 s at up to 35% speed, through the corners and back to the start
+straight (filmed 2026-12-27; the picture is cropped to the board). Yellow: the line the car
+follows. Red: the road edges it sees. Wheel / Speed: the commands sent to the car.
 [Video (MP4)](docs/media/one_lap.mp4)
 
 ## 1. Problem Statement
