@@ -1,196 +1,171 @@
-# 🏎️ The Amazing Race – Autonomous FPV RC Car
+# 🏎️ The Amazing Race – a toy RC car that drives itself
 
-> Real-time autonomous control of a mini RC car from its own FPV camera feed.
-> Course assignment **Ex4 – Introduction to Software Engineering**.
-
----
-
-**Continuing the work on the real car? Start with [docs/HANDOFF.md](docs/HANDOFF.md).**
-
-### The real car driving by itself
+**A mini RC car races laps on its own, seeing the track only through a 3 cm-high WiFi camera.**
+A laptop receives the video, finds the line and the road edges, plans a path the car can
+really turn, and sends steering and speed back about 25 times a second. No sensors, no
+hardware changes, no human in the loop. A phone can watch, start and stop it.
 
 ![The real car driving the pink course by itself, from the start](docs/media/one_lap.gif)
 
-The car on the pink course (course 2), driving on its own from a standing start, as its
-camera saw it: 10.6 s at up to 35% speed, through the corners and back to the start
-straight (filmed 2026-12-27; the picture is cropped to the board). Yellow: the line the car
-follows. Red: the road edges it sees. Wheel / Speed: the commands sent to the car.
-[Video (MP4)](docs/media/one_lap.mp4)
+*The car's own camera, driving by itself from a standing start. Yellow: the line it follows. Red: the road edges it
+sees. Wheel / Speed: the commands it sends. ([MP4](docs/media/one_lap.mp4); cropped to the board.)*
 
-## 1. Problem Statement
-
-A small RC car carries a WiFi FPV camera on its roof and streams live video of
-the track in front of it. Our computer receives that video, decides **where to
-steer and how fast to drive**, and sends the commands back to the car, with
-**no human in the loop**.
-
-The track is a flat surface with a **dashed center line** and visible **outer
-edges**. Its look changes between races: the course videos already show a dark
-mat with white dashes and red-white curbs, and a white board with black dashes
-and black edge lines. The system must adapt to **any** such track.
-
-**The challenge:** drive as many laps as possible in **1 minute** without
-leaving the track.
-
-## 2. Goals & Success Criteria
-
-| Level | Criterion |
+| | |
 |---|---|
-| ✅ **Pass (minimum)** | One full lap on the given track in **under 1 minute**, without leaving the track |
-| 🏆 **Race goal** | **Maximum number of laps** in 1 minute, without leaving the track |
-| 🎯 **Prerequisite 1** | Real-time overlay on a real FPV video: lane center line (yellow) + **Wheel %** and **Speed %** |
-| 🎯 **Prerequisite 2** | A simulation close to the real car and video, with our controller driving it autonomously |
+| 🏁 **3 laps in a row, by itself** | 11.2 → 10.5 → 8.2 s on the pink course (it gets faster as it learns) |
+| ⏱️ **Best lap** | about 8 s for a 2.5 m lap |
+| 🎯 **On the dashed line** | 99% of the time in the cleanest run (2 laps) |
+| 🧪 **Simulator** | 12 generated tracks, 0 off-track, 57 laps in total (one 60 s race each) |
+| ✅ **Tests** | about 100 unit and closed-loop tests |
 
-**Definitions**
-- *Leaving the track* = crossing the track's outer edges (curbs, solid edge lines, etc.).
-  Crossing the dashed center line is allowed.
-- **Wheel %**: 0–100, where **50% = straight**, above 50 = right, below 50 = left.
-- **Speed %**: 0–100, forward only.
+*Course assignment Ex4 – Introduction to Software Engineering.*
 
-## 3. Scope
+---
 
-### In scope
-- **Perception**: detect the dashed center line and the track edges from the camera.
-- **Control**: compute Wheel % and Speed % for every frame in real time.
-- **Simulator**: an FPV car simulator that looks and behaves like the real car and track.
-- **Overlay**: draw the detected line and the commands on the video.
-- **Logging**: for every run, record the original video, the overlay video and a
-  CSV of `time, frame, wheel, speed` at the original frame rate.
-- **Web app**: a simple smartphone-friendly web page to watch and start or stop a run.
-- **Documentation**: SRS, simulator review, benchmark, testing strategy, results.
+## The track and the car
 
-### Out of scope (for now)
-- Any hardware change to the car (it is the lecturer's shared car).
-- Driving in reverse (the assignment does not require it; may be added later).
-- Obstacles on the track (the design leaves room for this later).
-- Racing against other cars on the track at the same time.
+| The pink course (course 2) | The same course as the car's code sees it |
+|---|---|
+| ![The pink board with its dashed center line](docs/media/board.jpg) | ![Course map: the road middle, the racing line and the start](docs/media/course_map.png) |
 
-## 4. Constraints
+A 70 × 100 cm board, a 2.5 m lap, an 11–12 cm wide road and bends down to a 5 cm radius. The car is the lecturer's
+shared car: 4 cm between the axles, a camera 3 cm above the floor looking 2–3° up, and a video delay of about 0.16 s.
+All measurements and how they were made: [docs/calibration.md](docs/calibration.md).
 
-- **Fixed, shared hardware**: same car for all teams; we only get the camera
-  feed and send steering and throttle commands. No extra sensors.
-- **Camera only**: no speed sensor and no IMU, so everything is inferred from
-  the image.
-- **Track may change** between races: layout, colors and style (it stays the
-  same within one race).
-- **Real time**: commands are sent about 20 times per second over WiFi, so
-  processing must keep up and latency matters.
-- **KISS & fun**: setup and usage must be simple enough for any student,
-  not only CS students.
+## How it works
 
-## 5. Approach (in short)
+```mermaid
+flowchart LR
+    CAM[Car camera<br/>WiFi video] --> PER[Perception<br/>dashed line + drivable road]
+    PER --> PLAN[Planner<br/>corridor, racing line, speed]
+    PLAN --> CTRL[Controller<br/>Pure Pursuit + recovery states]
+    CTRL --> CMD[Wheel % / Speed %<br/>UDP to the car]
+    CMD --> CAR((Car))
+    CAR --> CAM
+    CTRL -.-> LEARN[Learns the car<br/>speed, turning, delay]
+    LEARN -.-> PLAN
+    PER -.-> LAP[Lap counter<br/>start view + turning]
+    SIM[Simulator<br/>same camera, same car] -.->|replaces car + camera| PER
+    CTRL -.-> WEB[Phone web app<br/>live view, Start/Stop, E-stop]
+```
 
-1. **Guide line**: the dashed center line, detected by contrast and color and
-   chained dash to dash, so it can bend any way. At the start of each run the
-   car learns the current track's look – no hard-coded colors.
-2. **The road edges are the walls**: perception also maps the drivable road.
-   Crossing the dashed line is allowed; leaving the road is not.
-3. **Racing line**: inside the road, straighten the guide line like an elastic
-   band (outside, apex, outside), within what the car can turn.
-4. **Speed**: look along everything the car sees; brake early enough for every
-   bend, and for a sharp bend just past the end of the view.
-5. **Steering**: Pure Pursuit on the racing line.
-6. **Learning**: race to race the car learns itself (real speed, turning
-   radius, latency); lap to lap it learns the track and raises the speed only
-   where the last lap was clean.
-7. **Recovery**: wait for a confident line before moving; if the line is lost but
-   the road is seen, drive slowly on the middle of the road; if both are lost,
-   slow down; if off the track, crawl forward turning the way the track went.
-8. **Simulation first**: develop and tune everything in our own simulator,
-   then adapt to the real car.
+1. **Perception** finds the dashed center line by contrast, chained dash to dash so it can bend any way, and maps the
+   drivable road. It learns each track's colors at the start, so nothing is hard-coded.
+2. **The road edges are the walls.** Crossing the dashed line is allowed; leaving the road is not.
+3. **The planner** fits a racing line inside the road (outside → apex → outside) that the car can actually turn, and
+   sets the speed so it can always brake in time, including for a bend just past the end of the view.
+4. **The controller** steers with Pure Pursuit and switches between states: waiting for a confident line, following
+   it, following the middle of the road when the line is lost, and recovering when off the road.
+5. **Learning:** while driving, the car measures itself from how the floor moves: its real speed, turning radius
+   and delay. From lap 2 it also learns the track.
+6. **Simulation first:** everything was developed in our own FPV simulator (same camera model, same car), then
+   moved to the real car.
 
-Background research: [racing strategies](docs/research/racing-strategies.md) ·
-[simulator review](docs/research/simulator-review.md)
+## Challenges and how we solved them
 
-## 6. Quick Start
+| Challenge | What we did |
+|---|---|
+| **The car turns very differently each way:** about 11–13 cm radius to the right but 18–24 cm to the left | Measured it from the car's own video, then gave each side its own steering strength (left at the maximum the car takes, right at the level that turns tightest, ~10 cm). The planner plans each side with its own limit. |
+| **Only a camera:** no speed sensor, no IMU | Speed and turning are measured from how the floor and the room move in the image (`control/car_model.py`, `control/background_turn.py`). |
+| **A low camera and a delay:** the dashed line leaves the view inside sharp corners, and commands act ~0.23 s late | Plans for the delay, slows before sharp bends, and when the line is lost mid-bend keeps turning the way the bend goes instead of guessing. |
+| **No start line on most courses** | The car remembers what it saw where it started. A lap ends where the view matches again *and* it has turned once around (`control/start_point.py`). |
+| **Safety with a shared car** | Hold-to-drive, an emergency stop on every phone, auto-stop when the video is late or the phone goes quiet, and the car stops by itself when commands stop. |
+| **Testing without the car** | A simulator with the measured camera and car, photo-traced copies of the real courses, and a benchmark that scores laps and off-tracks. |
+
+## Quick Start
 
 ```bash
 pip install -r requirements.txt
-python tools/sim_drive.py                                    # drive the simulator with the keyboard
-python tools/sim_drive.py --track snake --style dark_mat     # another track
-python tools/sim_drive.py --mode gt-pilot --style random     # demo autopilot on a random track
+python -m pytest tests                    # unit + closed-loop tests (~3 min)
+python tools/race_sim.py                  # a 60 s autonomous race in the simulator
+python -m webapp.server                   # the same race from your phone (open the printed address)
 ```
 
-Race from your phone (web app, nothing to install on the phone):
+**The real car.** Join the car's WiFi first (it has no internet). There are two drivers:
 
 ```bash
-python -m webapp.server                                      # simulator race, prints the address to open
-python -m webapp.server --track snake                        # start on another track (or pick it on the page)
+# race_car.py: the main race driver (3 laps and stop, lap clock, phone web app)
+python tools/race_car.py --course 2 --no-hold              # G starts, SPACE stops, Q quits
+python tools/race_car.py --course 2 --no-hold --web        # also watch and control it from a phone
+python tools/race_car.py --course 2 --max-speed 20         # slower and surer
+
+# car_race.py: the second driver, built on a map of the road edges and a path search
+python tools/car_race.py                                   # one minute, SPACE = start / emergency stop
+python tools/car_race.py --sim                             # try it on the simulated pink board
 ```
 
-Open the printed address on a phone on the same WiFi (or `http://localhost:8000` on this
-computer): live video with the guide line, Start / Stop, an always-visible emergency
-stop, Wheel % / Speed %, laps and lap times, and a manual mode for calibration. A race
-stops by itself after 60 s and is recorded under `recordings/`.
+Every run is recorded under `recordings/`: the camera video, an overlay video and a CSV of
+`time, frame, wheel, speed, state, ...`. That folder is kept out of git because the videos show people.
 
-Autonomous race in the simulator (perception + controller, no human in the loop):
+More tools:
 
 ```bash
-python tools/race_sim.py                                     # 60 s race with a window
-python tools/race_sim.py --oracle                            # controller alone, with perfect perception
-python tools/race_sim.py --car-profile recordings/car.json   # learn the car, keep it for the next race
-
-# The real car (join its WiFi first). SPACE = start / emergency stop, Q = quit
-python tools/car_race.py                                     # one minute, live view, recorded
-python tools/car_race.py --no-drive                          # only look: sends nothing to the car
-python tools/car_race.py --sim                               # try it on the simulated pink board
+python tools/benchmark.py --quick                          # simulator benchmark, 6 tracks
+python tools/overlay_video.py data/videos/5.mp4 --show     # the yellow line + Wheel/Speed on a recorded video
+python tools/car_drive_test.py --right                     # measure the car's turning (no tape measure needed)
+python tools/sim_drive.py                                  # drive the simulator yourself (W/A/S/D)
 ```
 
-Tests and benchmark ([testing strategy](docs/testing.md)):
+## Results
 
-```bash
-python -m pytest tests                                       # unit tests (~30 s)
-python tools/benchmark.py --quick                            # 6 tracks, a few minutes
-python tools/benchmark.py                                    # 12 tracks + real videos, one table
-```
+**Real car** (pink course, 2026-12-27; speed 22–25%):
 
-Overlay on a recorded FPV video (yellow line + Wheel/Speed, saved with the original and a CSV under `recordings/`):
+| What | Result |
+|---|---|
+| Before the stronger right steering | 0 laps in 6 runs: it went off at the first sharp right bend |
+| After | 3 laps (13.1, 9.4, 8.9 s) in the next good run |
+| Best run | 3 laps in a row by itself: 11.2, 10.5, 8.2 s, off the road 0.6% of the time |
+| Cleanest run | 2 laps (15.1, 14.1 s), on the dashed line 99% of the time |
+| Runs with 3 or more laps | 4 |
 
-```bash
-python tools/overlay_video.py data/videos/5.mp4 --show
-```
+**Simulator:** 12 generated tracks (bends down to a 6 cm radius) and photo-traced copies of the real courses. On the
+generated tracks: 0 off-track on all 12, 57 laps in total in one 60 s race each. Full log: [docs/testing.md](docs/testing.md).
 
-Keys: `A`/`D` steer · `W`/`S` faster/slower · `C` center · `SPACE` stop · `R` reset · `Q` quit.
-Add `--record <folder>` to save the raw video, HUD video and CSV.
+## Known limitations
 
-## 7. Repository Structure
+- **The sharpest right corner is at the edge of what the car can turn.** It sometimes turns in a little late and
+  runs wide, mostly the first time it meets that corner.
+- **A floor that looks like the board** (for example light tiles) can be taken for road, which confuses the steering
+  in corners. A plain, different-looking floor works best.
+- **Below about 20% speed the car barely moves**, so there is little room to go slower in tight bends.
+- Not in scope: driving in reverse, obstacles, other cars on the track.
 
-> Planned layout. Folders are added as the work progresses.
+## Goals of the assignment
 
-```
-I2SE_Exe4/
-├── README.md              ← you are here
-├── docs/
-│   ├── SRS.md             ← Software Requirements Specification
-│   ├── research/          ← racing strategies, simulator review
-│   ├── testing.md         ← testing strategy & benchmark
-│   └── results.md         ← final conclusions
-├── sim/                   ← our FPV "Mat Simulator"
-├── control/               ← perception + control loop (shared by sim and car)
-├── car/                   ← real car connection (video in, commands out)
-├── webapp/                ← smartphone web app
-├── tools/                 ← overlay on recorded videos, CSV export, etc.
-├── tests/
-└── recordings/            ← race videos, overlay videos and CSV logs
-```
-
-## 8. Roadmap
-
-| # | Task | Status |
+| Level | Criterion | Status |
 |---|---|---|
-| 1 | Repository + README: problem and scope | 🟡 in progress |
-| 2 | [SRS document](docs/SRS.md) | 🟡 draft |
-| 3 | [Technical review of related simulations](docs/research/simulator-review.md) | 🟡 draft |
-| 4 | Find or build the simulation | 🟡 first version in `sim/` (calibration pending) |
-| 5 | Control loop in simulation | 🟡 first version (`control/controller.py`, `tools/race_sim.py`) |
-| 6 | Overlay on real FPV video (lane center + Wheel/Speed) | 🟡 first version (`tools/overlay_video.py`) |
-| 7 | Training mechanism & benchmark (sim + real videos) | 🟡 benchmark done; learning planned (SRS 3.7) |
-| 8 | [Testing strategy](docs/testing.md) | 🟡 unit tests + benchmark (`tests/`, `tools/benchmark.py`) |
-| 9 | Races + recordings (video, overlay video, CSV) | ⬜ |
-| 10 | Recorded live demo in class | ⬜ |
-| 11 | Conclusions | ⬜ |
+| Pass | One full lap in under 1 minute without leaving the track | ✅ |
+| Race goal | As many laps as possible in 1 minute | 3 laps in about 30 s; working on the speed |
+| Prerequisite 1 | Overlay on the real FPV video: the line (yellow) + Wheel % and Speed % | ✅ |
+| Prerequisite 2 | A simulator close to the real car, driven by our controller | ✅ |
 
-## 9. Resources
+*Leaving the track* means crossing the outer edges; crossing the dashed line is allowed. **Wheel %**: 0–100,
+50 = straight, above 50 = right. **Speed %**: 0–100, forward. Full requirements: [docs/SRS.md](docs/SRS.md).
 
+## Repository structure
+
+```
+├── car/          connection to the real car: video in, commands out
+├── control/      perception, planner, controller, car learning, lap counting (shared by simulator and car)
+├── sim/          our FPV simulator: tracks, camera, car
+├── tools/        race drivers, simulator races, benchmark, overlay, car measurements
+├── webapp/       the phone web app
+├── courses/      photos and maps of the real courses
+├── tests/        unit and closed-loop tests
+└── docs/
+    ├── SRS.md            requirements
+    ├── calibration.md    every measurement of the car and camera
+    ├── testing.md        testing strategy and simulator results
+    ├── HANDOFF.md        where the real car stands, for whoever continues
+    ├── research/         racing strategies, simulator review
+    └── media/            the pictures and video on this page
+```
+
+## Team and credits
+
+- [@inonsh01](https://github.com/inonsh01) and [@tzoofe](https://github.com/tzoofe)
 - Assignment starter code (car connection): [naomital/my-car-control](https://github.com/naomital/my-car-control/tree/master)
-- Real FPV videos: provided in the course's shared Drive folder
+- Background research: [racing strategies](docs/research/racing-strategies.md) ·
+  [simulator review](docs/research/simulator-review.md)
+
+Continuing the work on the real car? Start with [docs/HANDOFF.md](docs/HANDOFF.md).
