@@ -1,8 +1,9 @@
 {
-  "_about": "The known courses (pictures in this folder). race_car: --course N or keys 1-5 to pick one, 0 = unknown course. Settings are optional; a course without them drives like an unknown one. max_speed: Speed % cap on this course (lower of this and --max-speed).",
+  "_about": "The known courses (pictures in this folder). race_car: --course N or keys 1-6 to pick one, 0 = unknown course. Settings are optional; a course without them drives like an unknown one. max_speed: Speed % cap on this course (lower of this and --max-speed).",
   "1": {"name": "white board, S-bend", "picture": "1.heic", "max_speed": null, "notes": "long white board, black lines; a loop with an S-bend on one side"},
   "2": {"name": "pink rectangle", "picture": "2.jpeg", "max_speed": null, "notes": "pink board, black lines; rounded rectangle with one inward bend"},
   "3": {"name": "pink serpentine", "picture": "3.heic", "max_speed": null, "notes": "pink board marked '4', black lines; serpentine with tight hairpins"},
   "4": {"name": "white S-bends", "picture": "4.jpeg", "max_speed": null, "notes": "white board marked '#1', black lines; big S-bends inside a rectangle"},
-  "5": {"name": "white hairpins, blue lines", "picture": "5.jpeg", "max_speed": null, "notes": "long white board, blue lines; many tight hairpins"}
+  "5": {"name": "white hairpins, blue lines", "picture": "5.jpeg", "max_speed": null, "notes": "long white board, blue lines; many tight hairpins"},
+  "6": {"name": "white oval with a hump", "picture": "6.jpeg", "max_speed": null, "road_width_m": 0.15, "notes": "white board, black lines; one 15 cm road, an oval with a hump in the middle of one long side (a tight U-turn: drive so it is a right turn)"}
 }

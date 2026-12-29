@@ -105,6 +105,11 @@ class ControllerConfig:
     bend_hold_s: float = 0.0            # at most this long (then the usual recovery)
     bend_hold_speed: float = 18.0       # Speed % while holding (below the race minimum on purpose)
     bend_hold_conf: float = 0.5
+    # When a hold runs out without the line coming back, the wheel goes this share of the
+    # way back to straight (1 = keep the lock). Kept at full left after a timed-out hold,
+    # the car was still turning left at the next bend, a right U-turn, and locked left
+    # there instead (20261229_193409).
+    bend_hold_release: float = 0.4
     # How hard a bend hold steers on a RIGHT turn (100 = full lock). The car turns right
     # tightly (~10 cm), tighter than a 90 deg corner needs: at full lock it cut course 3's
     # bottom-left corner over the inner line (20261229_135607). Left turns keep full lock
@@ -133,6 +138,13 @@ class ControllerConfig:
     # frame (a road guess flipping, or a swerve to a wrong line) set the side the wrong way
     # and the rule then turned full lock out of a bend (20261229_141144, _141210).
     sideways_lock_frames: int = 4
+    # A road guide that runs off more than this to one side while the car steers the other
+    # way (by road_against_wheel or more) is not followed: the car is lost in a bend
+    # instead (bend lock that way). A light floor next to the board looked like road and
+    # the guide ran off along the board's edge, away from the corner (20261229_192324).
+    # 0 = off.
+    road_against_deg: float = 0.0
+    road_against_wheel: float = 10.0
     sideways_recent_frames: int = 25    # the lock was at most this many frames ago (1 s)
     sideways_max_frames: int = 40       # keep turning at most this long (1.6 s)
     sideways_speed: float = 22.0
@@ -334,6 +346,19 @@ class Controller:
             return None
         return 100.0 if side > 0 else 0.0
 
+    def _road_against_bend(self, road: np.ndarray) -> bool:
+        """The road guide runs off steeply to one side while the car steers the other way."""
+        c = self.cfg
+        ref = self._bend_wheel if self.state == self.ROAD else self.wheel
+        if c.road_against_deg <= 0 or abs(ref - 50) < c.road_against_wheel or len(road) < 2:
+            return False
+        rng = np.hypot(road[:, 0], road[:, 1])
+        far = np.nonzero(rng >= 0.20)[0]
+        q = road[far[0]] if len(far) else road[-1]
+        d = q - road[0]
+        head = float(np.arctan2(d[0], d[1]))
+        return abs(head) > np.radians(c.road_against_deg) and np.sign(head) != np.sign(ref - 50)
+
     def _sideways_side(self, pts: np.ndarray) -> float:
         """The side to keep turning (+1 right, -1 left) when the line close in front runs
         sideways against the bend the car was just locked into; 0 otherwise."""
@@ -524,6 +549,9 @@ class Controller:
             back = st.has_line() and st.line_source == "dashes" and st.line_conf >= c.bend_hold_conf
             self._hold_frames += 1
             if back or self._hold_frames > c.bend_hold_s * 25:
+                if not back:                                    # ran out: the bend should be done
+                    self.wheel = 50.0 + (self._hold_wheel - 50.0) * c.bend_hold_release
+                    self._bend_wheel = self.wheel
                 self._hold_wheel, self._hold_frames = None, 0
             else:
                 self.state, self.holding = self.LOST, True
@@ -552,6 +580,8 @@ class Controller:
         # A line guessed from the edge fits is weaker than the middle of the drivable road.
         if not line_ok or off or st.line_source == "edges":
             road = self.planner.road_guide(st)
+            if road is not None and self._road_against_bend(road):
+                road = None
             if road is not None:
                 self._road_run = self._road_run + 1 if self.state == self.ROAD else 1
                 self.state = self.ROAD

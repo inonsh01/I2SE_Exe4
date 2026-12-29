@@ -214,3 +214,34 @@ def test_sideways_ignores_a_brief_lock():
     drive(c, state(arc(-9.0)), 2)                                   # a brief swerve left
     wheel, _ = c.step(state(sideways(+1)))
     assert not c.sideways and wheel > 50
+
+
+def test_road_guide_against_the_bend_is_not_followed():
+    """Steering right into a corner, then only a road guide that runs off 50 degrees to the
+    LEFT (a light floor beside the board taken for road): with the check on, the car does
+    not follow it; it keeps turning right. Guides along the bend are still followed."""
+    c = Controller(ControllerConfig(road_against_deg=35.0))
+    drive(c, state(arc(6.0)), 30)
+    assert c.wheel > 60
+    left_guide = np.stack([-np.arange(0, 0.3, 0.01) * 0.77, 0.07 + np.arange(0, 0.3, 0.01) * 0.64], axis=1)
+    assert c._road_against_bend(left_guide)
+    right_guide = left_guide * np.array([-1.0, 1.0])
+    assert not c._road_against_bend(right_guide)
+    off = Controller(ControllerConfig())
+    drive(off, state(arc(6.0)), 30)
+    assert not off._road_against_bend(left_guide)
+
+
+def test_bend_hold_eases_off_when_it_runs_out():
+    """A left hold that runs out without the line coming back: the wheel goes most of the
+    way back to straight, not kept at full lock while lost."""
+    c = Controller(ControllerConfig(bend_hold_s=1.0))
+    drive(c, state(arc(-9.0)), 40)
+    wheel, _ = c.step(state(None, road=False))
+    assert wheel == 0.0 and c.holding
+    for _ in range(int(1.0 * 25) + 1):
+        wheel, _ = c.step(state(None, road=False))
+    assert not c.holding and 25.0 <= wheel <= 35.0                  # 50 - 50 x 0.4 = 30
+    for _ in range(2):
+        wheel, _ = c.step(state(None, road=False))
+    assert not c.holding and 25.0 <= wheel <= 35.0                  # and it does not lock again

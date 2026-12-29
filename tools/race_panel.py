@@ -25,7 +25,7 @@ GO, HALT, WARN = (34, 197, 94), (239, 68, 68), (245, 158, 11)
 LAPS = (1, 2, 3, 5, 0)                 # 0 = no end
 BEND_HOLD = (0.0, 1.0, 1.5, 2.0)       # seconds; 0 = off
 TURN_IN = (0.0, 4.0, 7.0)              # cm; 0 = off
-LANE = (0.0, 11.0)                     # cm; 0 = auto (as the camera sees the road)
+LANE = (0.0, 11.0, 13.0, 15.0)         # cm, the road between its two solid lines; 0 = auto
 SIDEWAYS = (0.0, 60.0)                 # degrees; 0 = off
 HOLD_LOCK = (100.0, 85.0)              # Wheel % of a right-turn bend hold / lost lock
 INSIDE = (0.0, 3.5)                    # cm; 0 = off
@@ -90,7 +90,7 @@ class Panel:
         if key == "turn_in":
             return [(v, "off" if not v else f"{v:g} cm") for v in TURN_IN]
         if key == "lane_width":
-            return [(v, "auto" if not v else f"{v:g} cm") for v in LANE]
+            return [(v, "auto" if not v else f"{v:g}") for v in LANE]
         if key == "sideways":
             return [(v, "off" if not v else "keep turning") for v in SIDEWAYS]
         if key == "hold_lock":

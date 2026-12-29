@@ -13,7 +13,7 @@ Settings change only before a run starts. The command-line options set the same 
 Keys (click the window first, English layout):
   G        start (Start-button mode) / hold G to drive (hold mode)
   SPACE    stop the run               Q / ESC  stop and quit
-  0 - 5    which course the car is on (while stopped): 1-5 = the known courses in
+  0 - 9    which course the car is on (while stopped): 1-6 = the known courses in
            courses/courses.json, 0 = an unknown course
   R        remote control on / off (the car stops at every switch):
              hold W / S  forward / backward     hold A / D  steer
@@ -458,7 +458,7 @@ def main():
                     help="From lap 3, cut the bends on the learned map (off: always the dotted line)")
     ap.add_argument("--open-view-edge", action="store_true",
                     help="The edge of the camera's view is not a border (try against a 'fake border')")
-    ap.add_argument("--course", default="0", help="known course 1-5 (courses/courses.json), 0 = unknown")
+    ap.add_argument("--course", default="0", help="known course 1-6 (courses/courses.json), 0 = unknown")
     ap.add_argument("--dir", choices=("cw", "ccw"), default="cw",
                     help="which way round the course is driven (clockwise suits this car: it turns "
                          "tighter to the right); D switches it while stopped")
@@ -490,7 +490,7 @@ def main():
     if course != "0" and course not in courses:
         raise SystemExit(f"no course {course} in {COURSES_FILE}")
     if args.map and course == "0":
-        raise SystemExit("a mapping session needs the course: --course 1-5")
+        raise SystemExit("a mapping session needs the course: --course 1-6")
     if args.map:
         args.max_speed = min(args.max_speed, MAP_SPEED)
     driver = Driver(args.max_speed, args.cam_height, args.car_profile, camera=REAL_CAMERA, min_move=MIN_MOVE,
@@ -506,6 +506,7 @@ def main():
         pl.cfg.lane_width_m = cm / 100 if cm > 0 else None
         driver.perc.cfg.lane_width_m = pl.cfg.lane_width_m      # the line finder keeps to the car's own lane
         driver.perc.cfg.path_min_radius_m = 0.05 if cm > 0 else 0.0   # and doesn't kink onto the next lane's line
+        driver.ctrl.cfg.road_against_deg = 35.0 if cm > 0 else 0.0  # nor follows a road guide off against the bend
         pl.road_half = cm / 200 if cm > 0 else (pl.cfg.known_road_width_m / 2 if pl.cfg.known_road_width_m
                                                   else pl.cfg.road_half_default_m)
 
