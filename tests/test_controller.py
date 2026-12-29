@@ -245,3 +245,56 @@ def test_bend_hold_eases_off_when_it_runs_out():
     for _ in range(2):
         wheel, _ = c.step(state(None, road=False))
     assert not c.holding and 25.0 <= wheel <= 35.0                  # and it does not lock again
+
+
+def test_slow_in_tight_bends():
+    fast = Controller(ControllerConfig(speed_max=30.0))
+    slow = Controller(ControllerConfig(speed_max=30.0, slow_bend_speed=18.0))
+    _, s_fast = drive(fast, state(arc(5.0)), 40)
+    _, s_slow = drive(slow, state(arc(5.0)), 40)
+    assert s_slow <= 18.0 + 1e-6 and s_fast > s_slow
+    _, s_straight = drive(Controller(ControllerConfig(speed_max=30.0, slow_bend_speed=18.0)), state(arc(0.0)), 40)
+    assert s_straight > 18.0                                            # straights are not slowed
+
+
+def test_keep_lost_holds_the_steering_slowly_until_the_line_is_back():
+    c = Controller(ControllerConfig(keep_lost_speed=18.0))
+    w_on, _ = drive(c, state(arc(6.0)), 40)
+    for _ in range(60):                                                 # lost for 2.4 s: no lock, no change
+        wheel, speed = c.step(state(None, road=False))
+        assert wheel == w_on and speed == 18.0 and c.state == c.LOST
+    wheel, _ = drive(c, state(arc(0.0)), 10)                           # line back: follow it again
+    assert c.state == c.NORMAL and abs(wheel - 50) < abs(w_on - 50)
+
+
+def test_keep_lost_eases_off_after_turning_far_enough():
+    import dataclasses
+    c = Controller(ControllerConfig(keep_lost_speed=18.0, keep_lost_max_deg=120.0))
+    w_on, _ = drive(c, state(arc(9.0)), 40)
+    assert w_on > 80
+    lost = dataclasses.replace(state(None, road=False), room_turn=np.radians(5.0))     # 5 deg a frame
+    wheels = [c.step(lost)[0] for _ in range(40)]
+    assert wheels[10] == w_on                                           # 55 deg: still keeping it
+    assert abs(wheels[-1] - 50) < 0.35 * abs(w_on - 50)                 # past 120 deg: eased off
+
+
+def test_flip_guard_keeps_a_lock_through_a_line_that_flips_side():
+    c = Controller(ControllerConfig(flip_guard_frames=6))
+    w_lock, _ = drive(c, state(arc(-9.0)), 30)                          # locked into a tight left bend
+    assert w_lock < 15
+    flipped = [c.step(state(arc(9.0)))[0] for _ in range(10)]          # the road across the board
+    assert all(w == w_lock for w in flipped[:6])                        # kept for 6 frames...
+    assert flipped[-1] > 60                                             # ...then followed: it is real
+
+
+def test_left_commit_holds_full_left_until_turned_far_enough():
+    import dataclasses
+    c = Controller(ControllerConfig(commit_left_deg=110.0))
+    drive(c, state(arc(-12.0)), 30)                                     # full left: commits
+    assert c._commit is not None
+    # the camera now sees a line straight ahead (or the road across): still full left...
+    st = dataclasses.replace(state(arc(0.0)), room_turn=-np.radians(2.0))   # turning left 2 deg a frame
+    left = int((110.0 - np.degrees(c._commit)) / 2.0)                  # frames still to turn
+    wheels = [c.step(st)[0] for _ in range(left + 10)]
+    assert all(w == 0.0 for w in wheels[:left - 1])                     # still committed
+    assert wheels[-1] > 30 and c._commit is None                        # past 110 deg: back to the line

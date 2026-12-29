@@ -145,6 +145,40 @@ class ControllerConfig:
     # 0 = off.
     road_against_deg: float = 0.0
     road_against_wheel: float = 10.0
+    # Slow to this Speed % while a bend sharper than slow_bend_k (1/m) is in view (0 = off).
+    slow_bend_speed: float = 0.0
+    # From the course map: slow to map_slow_speed from map_slow_before_m before a bend sharper
+    # than map_slow_k (1/m) to its end. 0 = off.
+    map_slow_speed: float = 0.0
+    map_slow_before_m: float = 0.25
+    map_slow_k: float = 5.0
+    # Lost the dashed line: keep the steering it had when last on the line, at this Speed %,
+    # until the line is back - no road guide, no lock, no recovery turns. 0 = off (the usual
+    # ROAD / LOST / OFF_TRACK recovery).
+    keep_lost_speed: float = 0.0
+    # Flip guard: locked into a bend (sideways_lock_frames in a row past sideways_lock_from), a
+    # line that would steer to the OTHER side in one frame is not followed for up to this many
+    # frames (the lock is kept): in a tight bend the camera can pick up the road across the
+    # board (course 6's hump in the simulator: Wheel 11 -> 62 in one frame, off the road). 0 = off.
+    flip_guard_frames: int = 0
+    # Left commit: the car turns left only at 20 cm, so a tight left bend is driven as one
+    # manoeuvre - once the wheel has been at full left (<= commit_left_wheel) for
+    # commit_left_frames in a row, it stays at full left, whatever the camera sees, until the
+    # car has turned commit_left_deg (measured in the room, st.room_turn; without it, at
+    # commit_left_rate_dps), or for commit_left_max_s at most. An ideal driver in the
+    # simulator holds full left for ~120 deg through course 6's hump. 0 = off.
+    commit_left_deg: float = 0.0
+    commit_left_wheel: float = 8.0
+    commit_left_frames: int = 3
+    commit_left_rate_dps: float = 50.0
+    commit_left_max_s: float = 3.5
+    # ...but only until the car has turned this far since it lost the line (measured from the
+    # room, st.room_turn): then the wheel goes most of the way back to straight (it circled
+    # at full right otherwise, 20261229_210102). A glimpse of the line does not reset the
+    # count: the line must be seen keep_lost_seen frames in a row.
+    keep_lost_max_deg: float = 120.0
+    keep_lost_seen: int = 5
+    slow_bend_k: float = 4.0
     sideways_recent_frames: int = 25    # the lock was at most this many frames ago (1 s)
     sideways_max_frames: int = 40       # keep turning at most this long (1.6 s)
     sideways_speed: float = 22.0
@@ -234,6 +268,11 @@ class Controller:
         self._corner_side, self._corner_age = 0.0, 999
         self._lock_side, self._lock_age = 0.0, 999   # the last full-ish lock (sideways lines)
         self._lock_run, self._run_side = 0, 0.0      # frames in a row locked, and which side
+        self._flip_n = 0                              # flip guard: frames the lock was kept
+        self.map_slowing = False                      # slowed for a bend on the map (slow on purpose)
+        self._commit, self._commit_frames = None, 0   # left commit: turned so far (rad), frames
+        self._commit_cool, self._left_run = 0, 0
+        self._seen_run, self._lost_turn = 0, 0.0      # keep_lost: frames seeing the line, turn since lost
         self._sideways_n = 0       # frames in a row kept turning across sideways lines
         self.sideways = False      # this frame kept turning across sideways lines
 
@@ -462,6 +501,16 @@ class Controller:
         if c.head_slow_deg > 0 and abs(head) > np.radians(c.head_slow_deg):
             cap = min(cap, c.tight_speed if c.tight_speed > 0 else c.slow_speed)   # not lined up yet
         target = min(plan.speed * float(np.clip(conf / c.conf_full, 0.4, 1.0)), cap)
+        if c.slow_bend_speed > 0 and len(plan.guide) >= 3 and \
+                np.abs(curvature_along(plan.guide, self.planner.cfg.curv_window_m)).max() > c.slow_bend_k:
+            target = min(target, c.slow_bend_speed)                     # a tight bend in view: slowly
+        if c.map_slow_speed > 0 and self.memory is not None and self.memory.known():
+            mem = self.memory                                           # the road's bends, not the racing line's
+            ss = mem.s + np.arange(0.0, c.map_slow_before_m + 1e-9, mem.cfg.bin_m)
+            k_road = mem.curv[np.round(ss / mem.cfg.bin_m).astype(int) % len(mem.curv)]
+            if np.abs(k_road).max() > c.map_slow_k:
+                target = min(target, c.map_slow_speed)                  # a tight bend just ahead (map)
+                self.map_slowing = True
         self.speed = min(target, self.speed + c.speed_rate_up)            # brake at once, accelerate smoothly
         self.debug = {"lookahead": ld, "kappa": kappa, "goal": (float(x_goal), float(y_goal)),
                       "edges_trusted": plan.edges_trusted, "too_sharp": plan.too_sharp}
@@ -471,11 +520,19 @@ class Controller:
         """at_start: the car passed the start point (control/start_point.py) start_since_m ago -
         for the track memory it is a start line there; driving itself does not change."""
         self.sideways = False
+        self.map_slowing = False
         wheel, speed = self._step(st, racing)
         c = self.cfg
         side = float(np.sign(wheel - 50)) if abs(wheel - 50) >= c.sideways_lock_from else 0.0
         self._lock_run = self._lock_run + 1 if side and side == self._run_side else (1 if side else 0)
         self._run_side = side
+        if c.commit_left_deg > 0:
+            self._left_run = self._left_run + 1 if (racing and wheel <= c.commit_left_wheel) else 0
+            self._commit_cool = max(0, self._commit_cool - 1)
+            if (self._commit is None and self._commit_cool == 0 and self._left_run >= c.commit_left_frames):
+                self._commit, self._commit_frames = 0.0, 0         # commit to the left bend
+            if not racing:
+                self._commit = None
         if not racing:
             self._lock_side, self._lock_age, self._sideways_n = 0.0, 999, 0
             self._lock_run, self._run_side = 0, 0.0
@@ -498,7 +555,8 @@ class Controller:
                                                                     and st.line_conf < self.cfg.slow_conf)
                 self.memory.update(ds, dth, st.start_line or at_start, 0.0 if at_start else st.start_dist_m,
                                    start_since=start_since_m if at_start else 0.0,
-                                   trouble=trouble, off_track=self.state == self.OFF_TRACK)
+                                   trouble=trouble, off_track=self.state == self.OFF_TRACK,
+                                   room_turn=st.room_turn)
                 if self.memory.known() and self.memory.race_off is None:
                     pc = self.planner.cfg               # the road as learned, minus the car and a margin
                     self.memory.plan_race_line(self.planner.road_half - pc.car_half_width_m - self.cfg.race_margin_m)
@@ -541,6 +599,37 @@ class Controller:
                     self.wheel = 50.0
                 return self.wheel, self.speed
             self._locked = True
+
+        if c.commit_left_deg > 0 and self._commit is not None:
+            self._commit_frames += 1
+            turn = (-float(st.room_turn) if st.room_turn is not None      # + = turned left (signed:
+                    else np.radians(c.commit_left_rate_dps) / 25.0)       # the noise cancels out)
+            self._commit += turn
+            if (self._commit >= np.radians(c.commit_left_deg)
+                    or self._commit_frames > c.commit_left_max_s * 25):
+                self._commit, self._commit_cool = None, 10         # done: back to the line, from
+                self.wheel = self._bend_wheel = 50.0                # straight (no lost-line lock
+                self._hold_wheel, self._hold_frames = None, 0       # back into the left bend)
+            else:
+                self.state, self.holding = self.LOST, True
+                self.wheel, self._bend_wheel = 0.0, 0.0
+                self.speed = c.bend_hold_speed
+                return self.wheel, self.speed
+
+        if c.keep_lost_speed > 0:
+            seen = st.has_line() and st.line_source == "dashes" and st.line_conf >= c.lost_conf
+            self._seen_run = self._seen_run + 1 if seen else 0
+            if self._seen_run >= c.keep_lost_seen:
+                self._lost_turn = 0.0
+            if not seen:
+                if st.room_turn is not None:
+                    self._lost_turn += float(st.room_turn)
+                w = self._bend_wheel
+                if abs(self._lost_turn) > np.radians(c.keep_lost_max_deg):
+                    w = 50.0 + (w - 50.0) * 0.3                         # turned enough: ease off
+                self.state, self.holding = self.LOST, True
+                self.wheel, self.speed = w, c.keep_lost_speed
+                return self.wheel, self.speed
 
         # Bend hold: locked into a bend and lost the line - keep the lock, slowly, until the
         # dashed line is back (or for at most bend_hold_s).
@@ -643,6 +732,14 @@ class Controller:
         if st.line_conf < c.slow_conf or st.line_source != "dashes":
             # Weak line, or one guessed from the road edges: slow.
             cap = c.slow_speed
+        prev = self.wheel
         self._follow(st, pts, conf=st.line_conf, cap=cap)
+        if (c.flip_guard_frames > 0 and self._lock_run >= c.sideways_lock_frames and self._run_side
+                and np.sign(self.wheel - 50) == -self._run_side and abs(self.wheel - 50) > 10
+                and self._flip_n < c.flip_guard_frames):
+            self.wheel = prev                                   # keep the lock this frame
+            self._flip_n += 1
+        else:
+            self._flip_n = 0
         self._bend_wheel = self.wheel
         return self.wheel, self.speed

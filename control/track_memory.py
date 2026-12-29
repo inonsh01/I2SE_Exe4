@@ -42,6 +42,20 @@ class TrackMemoryConfig:
     race_step_m: float = 0.05           # resolution of the racing line
     race_smooth: float = 1e-4           # keeps the line from wiggling where it is free
     race_line: bool = True              # False: never cut bends from the map (drive the guide line)
+    # A photo map, from its start point: the car's turn seen in the room (accurate) pulls the
+    # place on the map to where the map has turned as much - the distance from the floor reads
+    # ~20% short (20261229_203906: the map put the car in the hump 2.5 s late). Only in bends
+    # (only while the car is turning, and only to a bend that turns the same way: a straight's turn
+    # says nothing), within heading_lock_m of the place, by this share a frame. It replaces the
+    # check of the last bends against the map.
+    heading_lock: bool = False
+    # The racing line's left bends cost this many times more than its right ones (the car turns
+    # left at 20 cm, right at 10): it keeps right before a tight left bend and lets the right
+    # bends be tighter. 1 = the same. (Course 6 clockwise, an ideal driver in the simulator: 100,
+    # +-4.5 cm: 5 laps a minute, 0 off-tracks; on the middle of the road 4.)
+    race_left_weight: float = 1.0
+    heading_lock_m: float = 0.35
+    heading_lock_gain: float = 0.3
 
 
 class TrackMemory:
@@ -52,6 +66,8 @@ class TrackMemory:
     def reset(self):
         self.lap = 0                    # completed start-line crossings (0 = before the first)
         self.s = 0.0                    # distance since the last start line
+        self._head = 0.0                # the car's turn since the start, seen in the room (heading_lock)
+        self._recent = []               # ...and in the last frames
         self.length = None              # lap length, known after lap 1
         self.curv = None                # map: curvature per bin
         self.grip = None                # grip factor per segment
@@ -79,12 +95,15 @@ class TrackMemory:
 
     # Recording ------------------------------------------------------------------
     def update(self, ds: float, dtheta: float, start_line: bool, start_dist: float,
-               trouble: bool = False, off_track: bool = False, start_since: float = 0.0):
+               trouble: bool = False, off_track: bool = False, start_since: float = 0.0,
+               room_turn: float | None = None):
         """Call every frame: the motion since the last frame and what perception sees.
         start_since: the start line was crossed this far back (a start point known late)."""
         c = self.cfg
         if self.fixed:
             self._update_fixed(max(ds, 0.0), dtheta, trouble, off_track)
+            if c.heading_lock and self.sure:
+                self._lock_heading(room_turn)
             return
         self.s += max(ds, 0.0)
         self._th += dtheta
@@ -229,7 +248,7 @@ class TrackMemory:
         self.fixed = True
         self._misfit = 0
         if at_start:
-            self.s, self.sure, self.lap = 0.0, True, 1
+            self.s, self.sure, self.lap, self._head = 0.0, True, 1, 0.0
         k = self.curv
         self._map_th = np.concatenate([[0.0], np.cumsum(k[:-1]) * self.cfg.bin_m])
 
@@ -265,10 +284,33 @@ class TrackMemory:
                     self.grip[i] *= f
                 np.clip(self.grip, c.grip_min, c.grip_max, out=self.grip)
                 self._trouble, self._off = set(), set()
-            if self._locate_n % self.track_every == 0:
+            if self._locate_n % self.track_every == 0 and not c.heading_lock:
                 self._locate(near=True)
         elif self._locate_n % self.loc_every == 0:
             self._locate(near=False)
+
+    def _lock_heading(self, room_turn):
+        """See TrackMemoryConfig.heading_lock."""
+        c = self.cfg
+        if room_turn is None:
+            return
+        self._head += float(room_turn)
+        self._recent = (getattr(self, "_recent", []) + [float(room_turn)])[-8:]
+        b, nb = c.bin_m, len(self.curv)
+        total = float(self._map_th[-1] + self.curv[-1] * b)           # one lap's turn
+        span = np.arange(self.s - c.heading_lock_m, self.s + c.heading_lock_m, b / 2)
+        idx = np.round(span / b).astype(int)
+        th = self._map_th[idx % nb] + np.floor_divide(idx, nb) * total  # the map's turn there, laps included
+        k = self.curv[idx % nb]
+        turning = sum(self._recent)
+        if abs(turning) < np.radians(15):                              # not turning now: nothing to say
+            return
+        err = np.abs(th - self._head) + 0.2 * np.abs(span - self.s)    # as turned as the car, near
+        err[(np.abs(k) < 3.0) | (np.sign(k) != np.sign(turning))] = np.inf   # ...in a bend that turns
+                                                                       # the car's way now
+        j = int(np.argmin(err))
+        if np.isfinite(err[j]) and abs(th[j] - self._head) < np.radians(25):
+            self.s += c.heading_lock_gain * (span[j] - self.s)
 
     def _fit(self, scales):
         """For each map place and scale: how well the last driving's turn fits the map's.
@@ -390,25 +432,29 @@ class TrackMemory:
         s = np.arange(n) * h
         k = np.interp(s, np.arange(len(self.curv)) * c.bin_m, self.curv)
         D2 = (np.roll(np.eye(n), 1, 1) - 2 * np.eye(n) + np.roll(np.eye(n), -1, 1)) / h ** 2
-        A = D2.T @ D2 + c.race_smooth / h ** 4 * np.eye(n)
-        b = -D2.T @ k
+        w = np.ones(n)
         d = np.zeros(n)
-        fixed = np.zeros(n, bool)
-        for _ in range(50):
-            free = ~fixed
-            if not free.any():
-                break
-            rhs = b[free] - A[np.ix_(free, fixed)] @ d[fixed]
-            d[free] = np.linalg.solve(A[np.ix_(free, free)], rhs)
-            out = free & (np.abs(d) > half_width_m)
-            # let go of edge points that the line would pull back inside
-            grad = A @ d - b
-            back = fixed & (np.sign(d) * grad > 0)
-            if not out.any() and not back.any():
-                break
-            d[out] = np.sign(d[out]) * half_width_m
-            fixed = (fixed | out) & ~back
-        d = np.clip(d, -half_width_m, half_width_m)
+        for _ in range(1 if c.race_left_weight == 1.0 else 20):   # re-weighted where it bends left
+            A = D2.T @ (w[:, None] * D2) + c.race_smooth / h ** 4 * np.eye(n)
+            b = -D2.T @ (w * k)
+            d = np.zeros(n)
+            fixed = np.zeros(n, bool)
+            for _ in range(50):
+                free = ~fixed
+                if not free.any():
+                    break
+                rhs = b[free] - A[np.ix_(free, fixed)] @ d[fixed]
+                d[free] = np.linalg.solve(A[np.ix_(free, free)], rhs)
+                out = free & (np.abs(d) > half_width_m)
+                # let go of edge points that the line would pull back inside
+                grad = A @ d - b
+                back = fixed & (np.sign(d) * grad > 0)
+                if not out.any() and not back.any():
+                    break
+                d[out] = np.sign(d[out]) * half_width_m
+                fixed = (fixed | out) & ~back
+            d = np.clip(d, -half_width_m, half_width_m)
+            w = np.where(k + D2 @ d < 0, c.race_left_weight, 1.0)
         bins = np.arange(len(self.curv)) * c.bin_m
         self.race_off = np.interp(bins, np.append(s, self.length), np.append(d, d[0]))
         kr = k + D2 @ d

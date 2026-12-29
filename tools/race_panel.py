@@ -28,6 +28,9 @@ TURN_IN = (0.0, 4.0, 7.0)              # cm; 0 = off
 LANE = (0.0, 11.0, 13.0, 15.0)         # cm, the road between its two solid lines; 0 = auto
 SIDEWAYS = (0.0, 60.0)                 # degrees; 0 = off
 HOLD_LOCK = (100.0, 85.0)              # Wheel % of a right-turn bend hold / lost lock
+TRUCK = (0.0, 1.0)                     # off / on
+KEEP_LOST = (0.0, 18.0)                # Speed % while the line is lost; 0 = the usual recovery
+HUMP = (0.0, 1.0)                      # off / on: cut the inside of bends, commit to tight left ones
 INSIDE = (0.0, 3.5)                    # cm; 0 = off
 
 
@@ -44,6 +47,10 @@ class Settings:
     sideways: float = 0.0
     hold_lock: float = 100.0
     inside_check: float = 0.0
+    left_outside: float = 0.0
+    truck: float = 0.0
+    keep_lost: float = 0.0
+    hump: float = 0.0
     extra: dict = field(default_factory=dict)
 
     def args(self) -> list[str]:
@@ -51,7 +58,8 @@ class Settings:
         a = ["--course", self.course, "--dir", self.direction, "--max-speed", f"{self.max_speed:g}",
              "--laps", str(self.laps), "--bend-hold", f"{self.bend_hold:g}", "--turn-in", f"{self.turn_in:g}",
              "--lane-width", f"{self.lane_width:g}", "--sideways", f"{self.sideways:g}",
-             "--hold-lock", f"{self.hold_lock:g}", "--inside-check", f"{self.inside_check:g}"]
+             "--hold-lock", f"{self.hold_lock:g}", "--inside-check", f"{self.inside_check:g}",
+             "--left-outside", f"{self.left_outside:g}"] + (["--truck"] if self.truck else []) + ["--keep-lost", f"{self.keep_lost:g}"] + (["--hump"] if self.hump else [])
         return a + (["--hold"] if self.hold else [])
 
 
@@ -77,7 +85,9 @@ class Panel:
                 ("Speed cap", "step", "max_speed"), ("Laps", "step", "laps"),
                 ("Start by", "seg", "hold"), ("Bend hold", "seg", "bend_hold"), ("Turn-in", "seg", "turn_in"),
                 ("Lane width", "seg", "lane_width"), ("Sideways", "seg", "sideways"),
-                ("Hold lock", "seg", "hold_lock"), ("Inside chk", "seg", "inside_check")]
+                ("Hold lock", "seg", "hold_lock"), ("Inside chk", "seg", "inside_check"),
+                ("Truck mode", "seg", "truck"), ("Line lost", "seg", "keep_lost"),
+                ("Hump", "seg", "hump")]
 
     def _options(self, key):
         """(value, text) choices of a segmented control."""
@@ -97,6 +107,12 @@ class Panel:
             return [(v, "full" if v >= 100 else f"right {v:g}%") for v in HOLD_LOCK]
         if key == "inside_check":
             return [(v, "off" if not v else "on") for v in INSIDE]
+        if key == "hump":
+            return [(v, "off" if not v else "on") for v in HUMP]
+        if key == "keep_lost":
+            return [(v, "usual" if not v else "keep steer") for v in KEEP_LOST]
+        if key == "truck":
+            return [(v, "off" if not v else "wide + slow") for v in TRUCK]
         return []
 
     def _value_text(self, key):

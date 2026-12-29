@@ -295,7 +295,7 @@ class Driver:
         speed = min(speed, self.max_speed)
         if self.first_lap_speed and self.in_first_lap:
             speed = min(speed, self.first_lap_speed)   # the first lap: slow and sure, the later ones faster
-        if 0 < speed < self.min_move and not self.ctrl.holding:   # (a bend hold is slow on purpose)
+        if 0 < speed < self.min_move and not (self.ctrl.holding or self.ctrl.map_slowing):   # (slow on purpose)
             speed = min(self.min_move, self.max_speed)   # a crawl the car cannot do: its slowest move
         if not self.start.started and ((drive and self.ctrl.state == self.ctrl.NORMAL)
                                        or (moving and not drive)):
@@ -450,6 +450,21 @@ def main():
     ap.add_argument("--inside-check", type=float, default=0.0, metavar="CM",
                     help="lost the line while already this far inside it on the bend's side: no lock and no "
                          "hold, keep the steering (the car is cutting the bend). 0 = off (default); the window's on = 3.5")
+    ap.add_argument("--left-outside", type=float, default=0.0, metavar="CM",
+                    help="keep at least this far right of the line through tight left bends (the car's left "
+                         "turn is wide; course 6's hump). 0 = the usual racing line (default); the window's outside = 4")
+    ap.add_argument("--hump", action="store_true",
+                    help="for a tight left bend the car can only just turn (course 6 clockwise): run up to "
+                         "4.5 cm inside left bends (2 cm inside right ones), hold full left through a tight left "
+                         "bend until the car has turned 110 deg, and do not follow a line that flips the steering "
+                         "to the other side mid-bend")
+    ap.add_argument("--keep-lost", type=float, default=0.0, metavar="SPEED",
+                    help="line lost: keep the steering it had on the line, at this Speed %%, until the line is "
+                         "back (no other recovery). 0 = the usual recovery (default); the window's keep steer = 18")
+    ap.add_argument("--truck", action="store_true",
+                    help="drive like a truck: keep 4 cm to the outside of tight LEFT bends (the car turns left wide; "
+                         "right bends are taken as usual), slow to 18%% while a tight bend is in view, and never follow a road guide that runs off "
+                         "against the bend")
     ap.add_argument("--bend-hold-speed", type=float, default=18.0, help="Speed %% while holding a bend (default 18)")
     ap.add_argument("--first-lap-speed", type=float, default=MIN_MOVE + 1,
                     help="Speed %% cap for the first lap (default: just above the slowest the car moves; "
@@ -506,7 +521,7 @@ def main():
         pl.cfg.lane_width_m = cm / 100 if cm > 0 else None
         driver.perc.cfg.lane_width_m = pl.cfg.lane_width_m      # the line finder keeps to the car's own lane
         driver.perc.cfg.path_min_radius_m = 0.05 if cm > 0 else 0.0   # and doesn't kink onto the next lane's line
-        driver.ctrl.cfg.road_against_deg = 35.0 if cm > 0 else 0.0  # nor follows a road guide off against the bend
+        driver.ctrl.cfg.road_against_deg = 35.0  # never follow a road guide off against the bend (on for every course)
         pl.road_half = cm / 200 if cm > 0 else (pl.cfg.known_road_width_m / 2 if pl.cfg.known_road_width_m
                                                   else pl.cfg.road_half_default_m)
 
@@ -514,6 +529,26 @@ def main():
     driver.ctrl.cfg.sideways_deg = args.sideways
     driver.ctrl.cfg.hold_right_wheel = args.hold_lock
     driver.ctrl.cfg.inside_check_m = args.inside_check / 100
+    driver.ctrl.planner.cfg.left_outside_m = args.left_outside / 100
+
+    def set_truck(on):
+        pc, cc = driver.ctrl.planner.cfg, driver.ctrl.cfg
+        pc.left_outside_m = 0.04 if on else args.left_outside / 100
+        pc.right_outside_m = 0.0      # not on right bends: their outside is the board edge, and the car turns right tightly (20261229_205420)
+        cc.slow_bend_speed = 18.0 if on else 0.0
+        cc.road_against_deg = 35.0      # always: never follow a road guide off against the bend (20261229_204759)
+
+    set_truck(args.truck)
+
+    def set_hump(on):
+        pc, cc = driver.ctrl.planner.cfg, driver.ctrl.cfg
+        pc.apex_cut_m = 0.045 if on else 0.0
+        cc.flip_guard_frames = 6 if on else 0
+        cc.commit_left_deg = 110.0 if on else 0.0
+        if not on:
+            driver.ctrl._commit = None
+
+    set_hump(args.hump)
     if driver.ctrl.memory is not None:
         driver.ctrl.memory.cfg.race_line = args.race_line
 
@@ -529,7 +564,8 @@ def main():
     pick_course_map()
     settings = Settings(course=course, direction=args.dir, max_speed=args.max_speed, laps=args.laps, hold=hold,
                         bend_hold=args.bend_hold, turn_in=args.turn_in, lane_width=args.lane_width,
-                        sideways=args.sideways, hold_lock=args.hold_lock, inside_check=args.inside_check)
+                        sideways=args.sideways, hold_lock=args.hold_lock, inside_check=args.inside_check,
+                        left_outside=args.left_outside, truck=1.0 if args.truck else 0.0, keep_lost=args.keep_lost, hump=1.0 if args.hump else 0.0)
 
     def apply_setting(key):
         """A setting changed in the panel (or by a key): make the run use it."""
@@ -561,6 +597,15 @@ def main():
         elif key == "inside_check":
             args.inside_check = settings.inside_check
             driver.ctrl.cfg.inside_check_m = settings.inside_check / 100
+        elif key == "hump":
+            args.hump = bool(settings.hump)
+            set_hump(args.hump)
+        elif key == "keep_lost":
+            args.keep_lost = driver.ctrl.cfg.keep_lost_speed = settings.keep_lost
+        elif key == "truck":
+            args.truck = bool(settings.truck)
+            set_truck(args.truck)
+    driver.ctrl.cfg.keep_lost_speed = args.keep_lost
 
     out_dir = os.path.join(args.out, time.strftime("race_car_%Y%m%d_%H%M%S"))
     os.makedirs(out_dir)
@@ -580,7 +625,7 @@ def main():
     car.steer_reach = LEFT_REACH                       # see to_car_wheel
     video = CarVideo(args.source, size=SIZE)
     pygame.init()
-    win_h = max(SIZE[1], 540)
+    win_h = max(SIZE[1], 645)
     screen = pygame.display.set_mode((SIZE[0] + PANEL_W, win_h))
     pygame.display.set_caption("race car - click here")
     clock = pygame.time.Clock()

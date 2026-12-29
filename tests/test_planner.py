@@ -1,4 +1,5 @@
 """Planner on a hand-made drivable-road map (no images)."""
+import pytest
 import numpy as np
 
 from control.perception import TrackState
@@ -89,3 +90,60 @@ def test_lane_width_caps_the_corridor_where_two_lanes_look_like_one():
     assert max(wide.left.max(), wide.right.max()) > room + 0.02    # without the cap: into the other lane
     assert capped.left.max() <= room + 1e-9 and capped.right.max() <= room + 1e-9
     assert pl.road_half == 0.055                                    # fixed, not learned from the map
+
+
+def test_left_outside_keeps_right_of_the_line_through_a_tight_left_bend():
+    """A 14 cm left bend ahead: with left_outside on, the racing line stays at least ~4 cm
+    right of the line through the bend; off, it cuts to the inside (left)."""
+    from control.planner import Planner, PlannerConfig, _normals, _resample
+    s = np.arange(0.0, 0.40, 0.01)
+    r = 0.14
+    straight = np.stack([np.zeros(10), 0.05 + s[:10]], axis=1)
+    a = (s[10:] - s[10]) / r
+    bend = np.stack([-(r - r * np.cos(a)), 0.15 + r * np.sin(a)], axis=1)
+    guide = _resample(np.vstack([straight, bend]), 0.01)
+    normals = _normals(guide)
+    side = np.full(len(guide), 0.055)
+    for on in (False, True):
+        pl = Planner(PlannerConfig(left_outside_m=0.04 if on else 0.0))
+        left = pl._left_outside(guide, side, side) if on else side
+        _, off = pl.racing_line(guide, normals, left, side)
+        mid = off[15:30]
+        if on:
+            assert mid.min() >= 0.04 - 1e-6                            # right of the line, all through
+        else:
+            assert mid.min() < 0.0                                      # the usual line cuts inside
+
+
+def test_right_outside_keeps_left_of_the_line_through_a_tight_right_bend():
+    from control.planner import Planner, PlannerConfig, _normals, _resample
+    s = np.arange(0.0, 0.40, 0.01)
+    r = 0.14
+    straight = np.stack([np.zeros(10), 0.05 + s[:10]], axis=1)
+    a = (s[10:] - s[10]) / r
+    bend = np.stack([(r - r * np.cos(a)), 0.15 + r * np.sin(a)], axis=1)          # bends RIGHT
+    guide = _resample(np.vstack([straight, bend]), 0.01)
+    normals = _normals(guide)
+    side = np.full(len(guide), 0.055)
+    pl = Planner(PlannerConfig(right_outside_m=0.03))
+    plan_right = pl._left_outside(guide * np.array([-1.0, 1.0]), side, side, 0.03)
+    _, off = pl.racing_line(guide, normals, side, plan_right)
+    assert off[15:30].max() <= -0.03 + 1e-6                            # left of the line, all through
+
+
+def test_apex_cut_hugs_the_inside_of_left_bends_more_than_right_ones():
+    """Course 6's hump: the line runs up to 4.5 cm inside a tight left bend, but at most 2 cm
+    inside a right one (the car turns right tightly anyway)."""
+    from control.planner import Planner, PlannerConfig, _normals, _resample
+    pl = Planner(PlannerConfig(apex_cut_m=0.045, apex_cut_right_m=0.02))
+    for k in (-7.0, 7.0):                                             # r 14 cm, left / right
+        guide = _resample(bend(k, 0.40), pl.cfg.step_m)
+        line = pl.apex_cut(guide, _normals(guide))
+        off = np.sum((line - guide) * _normals(guide), axis=1)        # + = right of the guide
+        mid = off[len(off) // 3: 2 * len(off) // 3]
+        if k < 0:
+            assert mid.min() == pytest.approx(-0.045, abs=1e-3)        # inside = left, the full 4.5 cm
+        else:
+            assert mid.max() == pytest.approx(0.02, abs=1e-3)          # inside = right, 2 cm only
+    straight = _resample(bend(1e-3, 0.40), pl.cfg.step_m)
+    assert np.abs(pl.apex_cut(straight, _normals(straight)) - straight).max() < 1e-3

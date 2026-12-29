@@ -51,6 +51,30 @@ class PlannerConfig:
     # (width/2 - the car's half width - margin) of the guide line, whatever the map says, and
     # the road guess keeps to the car's own lane of a stretch twice as wide. None = off.
     lane_width_m: float | None = None
+    # Keep to the OUTSIDE of tight left bends: in view of a left bend sharper than
+    # left_outside_k (1/m), the racing line stays at least left_outside_m right of the
+    # guide, from a few cm ahead through the bend. The car turns left only at a ~20 cm
+    # radius; course 6's hump is a 14 cm left bend - only the outside of it is wide enough.
+    # Cutting to the inside (the usual racing line) makes it tighter still. 0 = off.
+    left_outside_m: float = 0.0
+    left_outside_k: float = 4.0
+    # Cut the inside of bends: the line runs apex_cut_gain m per 1/m of the guide's curvature
+    # (averaged over +-10 cm) to the inside, at most apex_cut_m. Through an S of tight bends
+    # this is the straightest line; on course 6 the car's left turn (20 cm) makes the hump
+    # only this way (an ideal driver in the simulator: 0 off-tracks at 4.5 cm, 3 at 3 cm, 4 on
+    # the middle; 4.5 cm on left bends with 2 cm on right ones keeps it 4.9 cm from the middle at
+    # most). 0 = off.
+    apex_cut_m: float = 0.0
+    # Drive the course map's racing line (control/track_memory.py): along the line the camera
+    # sees, each point moved by the map's offset that far ahead (outside before a bend, its
+    # apex, outside after). Needs a located map with a racing line; else the usual line.
+    map_line: bool = False
+    map_line_inside: float = 1.0        # at most this much (m) of the map line's cut to the inside of a bend
+    map_line_inside_right: float = 0.02  # ...of a right bend (the steering cuts them already; more ran
+                                         # over the inside of course 6's 2nd bend in the simulator)
+    apex_cut_right_m: float = 0.02      # ...and at most this on right bends (the car turns right tightly)
+    apex_cut_gain: float = 0.01
+    right_outside_m: float = 0.0       # the same for tight right bends (keep left of the line)
     # A sharp bend at the end of the view: the corner goes on past it (the boards' sharp corners
     # turn ~90 deg). The guide is extended along the rest of the corner and a straight after it,
     # so the racing line can take the whole corner wide - not only its first few cm. The camera
@@ -328,6 +352,16 @@ class Planner:
         return np.array(pts)
 
     # 2. Racing line ----------------------------------------------------------
+    def apex_cut(self, guide: np.ndarray, normals: np.ndarray) -> np.ndarray:
+        """The guide moved to the inside of its bends (apex_cut_m, apex_cut_gain)."""
+        c = self.cfg
+        k = curvature_along(guide, c.step_m * 2)
+        w = max(1, int(round(0.10 / c.step_m)))
+        pad = np.r_[np.full(w, k[0]), k, np.full(w, k[-1])]
+        k = np.convolve(pad, np.ones(2 * w + 1) / (2 * w + 1), "same")[w:-w]
+        off = np.clip(c.apex_cut_gain * k, -c.apex_cut_m, min(c.apex_cut_right_m, c.apex_cut_m))   # + = right
+        return guide + normals * off[:, None]
+
     def racing_line(self, guide, normals, left, right, end_off: float | None = None):
         """end_off: where the line must be at the end of the view (the lap's racing line,
         from the track memory); None = free (it may run out wide after a bend).
@@ -386,7 +420,7 @@ class Planner:
             self._rb = right_bend
         # Keep it only if it asks less of the car at its sharpest point than the middle of the
         # road does (a U-turn on a narrow road can come out sharper): never worse than that.
-        middle = np.zeros(n)
+        middle = np.clip(np.zeros(n), lo, hi)                          # (0 unless kept to one side)
         middle[0] = x0
         if end_off is not None:
             middle[-1] = fixed[n - 1]
@@ -429,6 +463,23 @@ class Planner:
         v_ok = np.sqrt(v_here ** 2 + 2 * c.brake_mps2 * dist)
         return float(np.clip(v_ok.min() * c.speed_pct_per_mps, c.min_speed, c.speed_max))
 
+    def _left_outside(self, guide, left, right, keep: float | None = None):
+        """The corridor's left side moved right of the guide (keep to the outside) through a
+        tight left bend in view; ramped in from 3 to 13 cm ahead, so the line eases over."""
+        c = self.cfg
+        k = curvature_along(guide, c.curv_window_m)
+        tight = np.nonzero(k < -c.left_outside_k)[0]
+        if not len(tight):
+            return left
+        s = np.hypot(*guide[0]) + np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(guide, axis=0).T))])
+        end = int(tight[-1]) + 1
+        ramp = np.clip((s - 0.03) / 0.10, 0.0, 1.0)
+        keep = c.left_outside_m if keep is None else keep
+        floor = np.minimum(keep * ramp, right)                          # never past the right side
+        left = left.copy()
+        left[1:end] = np.minimum(left[1:end], -floor[1:end])            # lo = -left >= floor
+        return left
+
     def plan(self, st: TrackState, guide_pts: np.ndarray, speed_now: float, memory=None) -> Plan:
         c = self.cfg
         guide = _resample(guide_pts, c.step_m)
@@ -436,6 +487,10 @@ class Planner:
             guide = self._extend_corner(guide)
         normals = _normals(guide)
         left, right, trusted = self.corridor(st, guide, normals)
+        if c.left_outside_m > 0 and len(guide) >= 3:
+            left = self._left_outside(guide, left, right)
+        if c.right_outside_m > 0 and len(guide) >= 3:
+            right = self._left_outside(guide * np.array([-1.0, 1.0]), right, left, c.right_outside_m)
         end_off = None
         if memory is not None and memory.race_ready():
             # Lap 3 on: the lap's racing line (outside - apex - outside) says where the line
@@ -443,7 +498,17 @@ class Planner:
             # camera sees (so a small error in where we are on the map cannot bend it).
             s_end = np.hypot(*guide[0]) + float(np.hypot(*np.diff(guide, axis=0).T).sum())
             end_off = float(memory.race_offset_ahead(np.array([s_end]))[0])
-        if c.racing_line:
+        if c.map_line and memory is not None and memory.race_ready() and len(guide) >= 2:
+            along = np.hypot(*guide[0]) + np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(guide, axis=0).T))])
+            off = memory.race_offset_ahead(along)
+            k_road = memory.curv[np.round((memory.s + along) / memory.cfg.bin_m).astype(int) % len(memory.curv)]
+            inside = (np.sign(off) == np.sign(k_road)) & (np.abs(k_road) > 3.0)   # + = right, both
+            off = np.where(inside, np.clip(off, -c.map_line_inside, c.map_line_inside), off)
+            off = np.where(inside & (k_road > 0), np.minimum(off, c.map_line_inside_right), off)
+            line = guide + normals * off[:, None]
+        elif c.apex_cut_m > 0 and len(guide) >= 3:
+            line = self.apex_cut(guide, normals)
+        elif c.racing_line:
             line, _ = self.racing_line(guide, normals, left, right, end_off)
         else:
             line = guide
