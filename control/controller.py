@@ -105,6 +105,37 @@ class ControllerConfig:
     bend_hold_s: float = 0.0            # at most this long (then the usual recovery)
     bend_hold_speed: float = 18.0       # Speed % while holding (below the race minimum on purpose)
     bend_hold_conf: float = 0.5
+    # How hard a bend hold steers on a RIGHT turn (100 = full lock). The car turns right
+    # tightly (~10 cm), tighter than a 90 deg corner needs: at full lock it cut course 3's
+    # bottom-left corner over the inner line (20261229_135607). Left turns keep full lock
+    # (the left is the weak side). Also the lost-in-a-bend lock without a hold.
+    hold_right_wheel: float = 100.0
+    # Lost the line while already inside it on the bend's side (the line was seen more than
+    # inside_check_m to the outside of the car, 10 cm ahead): no full lock and no hold - the
+    # car is cutting the bend already; it keeps its steering. 0 = off.
+    inside_check_m: float = 0.0
+    # Commit to a bend: the dashed line leaves the view (from NORMAL) while it was last seen
+    # going off by more than this (degrees, 10 -> 30 cm ahead): start the bend hold at once,
+    # toward the side the LINE was going - not the wheel's side (a wide entry steers the other
+    # way first) and before the road-edge guesses get a say (they flip the steering in the
+    # U-turns: course 3 in the simulator). 0 = off; needs bend_hold_s > 0.
+    bend_commit_deg: float = 0.0
+    # Sideways lines: just after a full lock into a bend, the line close in front of the car
+    # runs across the view, the OTHER way (more than sideways_deg off the car's heading): the
+    # car has turned across the road, and "follow the line" would pick the wrong way along it
+    # (course 3, 20261229_132951: full right in a U-turn, then the lines ran sideways and the
+    # road guess steered full left, across the middle of the board). Keep turning the bend's
+    # way, slowly, until the line ahead is no longer sideways (at most sideways_max_frames).
+    # 0 = off.
+    sideways_deg: float = 0.0
+    sideways_lock_from: float = 35.0    # a "lock": the wheel at least this far off straight
+    # A lock counts only once held this many frames in a row on one side: a single full-lock
+    # frame (a road guess flipping, or a swerve to a wrong line) set the side the wrong way
+    # and the rule then turned full lock out of a bend (20261229_141144, _141210).
+    sideways_lock_frames: int = 4
+    sideways_recent_frames: int = 25    # the lock was at most this many frames ago (1 s)
+    sideways_max_frames: int = 40       # keep turning at most this long (1.6 s)
+    sideways_speed: float = 22.0
     offtrack_from_bend: bool = True     # (simulator, 4 photo courses: the same laps and off-tracks)
     tight_curv: float = 6.0             # a bend this sharp ahead (1/m; radius < 17 cm) ...
     tight_speed: float = 0.0            # ... caps the speed here before it (Speed %; 0 = off)
@@ -179,6 +210,7 @@ class Controller:
         self._wait = 0
         self._lost = 0             # frames in LOST
         self._last_side = 0.0      # where the line was last seen: +1 right, -1 left
+        self._last_off = 0.0       # how far to the side it was, 10 cm ahead (m, + = right)
         self._bend_wheel = 50.0    # the steering when last on the line (NORMAL) or locked (LOST)
         self._hold_wheel, self._hold_frames = None, 0   # bend hold: the lock and how long so far
         self.holding = False       # this frame is a bend hold (its speed may be below the race minimum)
@@ -188,6 +220,10 @@ class Controller:
         self.used_state: TrackState | None = None   # the state the last command was based on
         self.corner_lock = False   # this frame's steering is a corner turn-in
         self._corner_side, self._corner_age = 0.0, 999
+        self._lock_side, self._lock_age = 0.0, 999   # the last full-ish lock (sideways lines)
+        self._lock_run, self._run_side = 0, 0.0      # frames in a row locked, and which side
+        self._sideways_n = 0       # frames in a row kept turning across sideways lines
+        self.sideways = False      # this frame kept turning across sideways lines
 
     def _wheel_for_point(self, x: float, y: float) -> float:
         """Pure Pursuit: Wheel % that drives the rear axle on an arc through (x, y)."""
@@ -298,6 +334,23 @@ class Controller:
             return None
         return 100.0 if side > 0 else 0.0
 
+    def _sideways_side(self, pts: np.ndarray) -> float:
+        """The side to keep turning (+1 right, -1 left) when the line close in front runs
+        sideways against the bend the car was just locked into; 0 otherwise."""
+        c = self.cfg
+        if self._lock_age > c.sideways_recent_frames or not self._lock_side or len(pts) < 2:
+            return 0.0
+        rng = np.hypot(pts[:, 0], pts[:, 1])
+        a = np.nonzero(rng >= 0.05)[0]
+        b = np.nonzero(rng >= 0.15)[0]
+        if not len(a) or not len(b) or b[0] <= a[0]:
+            return 0.0
+        dx, dy = pts[b[0]] - pts[a[0]]
+        head = float(np.arctan2(dx, dy))                # + = the line goes off to the right
+        if abs(head) > np.radians(c.sideways_deg) and np.sign(head) != self._lock_side:
+            return self._lock_side
+        return 0.0
+
     def _follow(self, st: TrackState, pts: np.ndarray, conf: float, cap: float):
         """Plan along a guide line (dashed line or road middle) and drive the plan."""
         c = self.cfg
@@ -357,11 +410,22 @@ class Controller:
         if c.deepen_trust > 0 and (new_wheel - 50) * (self.wheel - 50) > 0 and abs(new_wheel - 50) > abs(self.wheel - 50):
             trust = max(trust, c.deepen_trust)
         self.wheel += trust * (new_wheel - self.wheel)
+        self.sideways = False
+        if c.sideways_deg > 0:
+            side = self._sideways_side(pts)
+            if side and self._sideways_n < c.sideways_max_frames:
+                self.sideways, self._sideways_n = True, self._sideways_n + 1
+                self.wheel = 100.0 if side > 0 else 0.0
+                cap = min(cap, c.sideways_speed)
+            elif not side:
+                self._sideways_n = 0
         # Remember where the guide was and where the track was going (for recovery).
         rng = np.hypot(pts[:, 0], pts[:, 1])
         i_now = int(np.argmin(np.abs(rng - 0.1)))
         if abs(pts[i_now, 0]) > 0.005:
             self._last_side = float(np.sign(pts[i_now, 0]))
+        if conf >= c.lost_conf:
+            self._last_off = float(pts[i_now, 0])
         i_far = int(np.argmin(np.abs(rng - 0.3)))
         if i_far > i_now and conf >= c.slow_conf:
             dx, dy = pts[i_far] - pts[i_now]
@@ -381,7 +445,19 @@ class Controller:
              at_start: bool = False, start_since_m: float = 0.0) -> tuple[float, float]:
         """at_start: the car passed the start point (control/start_point.py) start_since_m ago -
         for the track memory it is a start line there; driving itself does not change."""
+        self.sideways = False
         wheel, speed = self._step(st, racing)
+        c = self.cfg
+        side = float(np.sign(wheel - 50)) if abs(wheel - 50) >= c.sideways_lock_from else 0.0
+        self._lock_run = self._lock_run + 1 if side and side == self._run_side else (1 if side else 0)
+        self._run_side = side
+        if not racing:
+            self._lock_side, self._lock_age, self._sideways_n = 0.0, 999, 0
+            self._lock_run, self._run_side = 0, 0.0
+        elif side and self._lock_run >= c.sideways_lock_frames:
+            self._lock_side, self._lock_age = side, 0
+        else:
+            self._lock_age += 1
         # Learn the car from how the floor moved, paired with the commands sent.
         if self.learner is not None and racing and st.bev_grid is not None and "bev" in st.debug:
             self.learner.update(st.debug["bev"], st.bev_valid, st.bev_grid, wheel, speed, room_turn=st.room_turn)
@@ -454,6 +530,14 @@ class Controller:
                 self.wheel, self.speed = self._hold_wheel, c.bend_hold_speed
                 return self.wheel, self.speed
 
+        if (c.bend_commit_deg > 0 and c.bend_hold_s > 0 and self.state == self.NORMAL
+                and abs(self._track_head) > np.radians(c.bend_commit_deg)
+                and not (st.has_line() and st.line_conf >= c.lost_conf and st.line_source == "dashes")):
+            self.wheel = c.hold_right_wheel if self._track_head > 0 else 0.0
+            self._hold_wheel, self._hold_frames, self._bend_wheel = self.wheel, 0, self.wheel
+            self.state, self.holding, self.speed = self.LOST, True, c.bend_hold_speed
+            return self.wheel, self.speed
+
         # Road: the dashed line is lost (typical inside a sharp bend, where the dashes
         # leave the view) or the view looks off-track, but the drivable road is still
         # seen ahead: keep driving, slowly, on the middle of the road. The road edges
@@ -505,8 +589,11 @@ class Controller:
             ref = self.wheel
             if self.state == self.ROAD and self._road_run <= c.lost_lock_road_frames:
                 ref = self._bend_wheel                          # a brief road guess: not the bend's way
-            if c.lost_lock_from > 0 and self.state != self.LOST and abs(ref - 50) > c.lost_lock_from:
-                self.wheel = 100.0 if ref > 50 else 0.0         # lost in a bend: full lock that way
+            # Already inside the line on the bend's side (the line was off to the outside):
+            # cutting the bend already - no lock.
+            inside = c.inside_check_m > 0 and np.sign(ref - 50) * self._last_off < -c.inside_check_m
+            if c.lost_lock_from > 0 and self.state != self.LOST and abs(ref - 50) > c.lost_lock_from and not inside:
+                self.wheel = c.hold_right_wheel if ref > 50 else 0.0     # lost in a bend: (full) lock that way
                 if c.bend_hold_s > 0:
                     self._hold_wheel, self._hold_frames, self.holding = self.wheel, 0, True
                     self.state, self.speed = self.LOST, c.bend_hold_speed

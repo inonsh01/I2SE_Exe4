@@ -23,8 +23,12 @@ FG, MUTED, ACCENT = (240, 242, 248), (150, 156, 172), (96, 165, 250)
 GO, HALT, WARN = (34, 197, 94), (239, 68, 68), (245, 158, 11)
 
 LAPS = (1, 2, 3, 5, 0)                 # 0 = no end
-BEND_HOLD = (0.0, 2.0)                 # seconds; 0 = off
+BEND_HOLD = (0.0, 1.0, 1.5, 2.0)       # seconds; 0 = off
 TURN_IN = (0.0, 4.0, 7.0)              # cm; 0 = off
+LANE = (0.0, 11.0)                     # cm; 0 = auto (as the camera sees the road)
+SIDEWAYS = (0.0, 60.0)                 # degrees; 0 = off
+HOLD_LOCK = (100.0, 85.0)              # Wheel % of a right-turn bend hold / lost lock
+INSIDE = (0.0, 3.5)                    # cm; 0 = off
 
 
 @dataclass
@@ -36,12 +40,18 @@ class Settings:
     hold: bool = False                 # True: drive only while G (or the Drive button) is held
     bend_hold: float = 0.0
     turn_in: float = 0.0
+    lane_width: float = 0.0
+    sideways: float = 0.0
+    hold_lock: float = 100.0
+    inside_check: float = 0.0
     extra: dict = field(default_factory=dict)
 
     def args(self) -> list[str]:
         """The same settings as command-line options (for a new run)."""
         a = ["--course", self.course, "--dir", self.direction, "--max-speed", f"{self.max_speed:g}",
-             "--laps", str(self.laps), "--bend-hold", f"{self.bend_hold:g}", "--turn-in", f"{self.turn_in:g}"]
+             "--laps", str(self.laps), "--bend-hold", f"{self.bend_hold:g}", "--turn-in", f"{self.turn_in:g}",
+             "--lane-width", f"{self.lane_width:g}", "--sideways", f"{self.sideways:g}",
+             "--hold-lock", f"{self.hold_lock:g}", "--inside-check", f"{self.inside_check:g}"]
         return a + (["--hold"] if self.hold else [])
 
 
@@ -65,7 +75,9 @@ class Panel:
         """(label, widget kind, key) top to bottom."""
         return [("Course", "dropdown", "course"), ("Direction", "seg", "direction"),
                 ("Speed cap", "step", "max_speed"), ("Laps", "step", "laps"),
-                ("Start by", "seg", "hold"), ("Bend hold", "seg", "bend_hold"), ("Turn-in", "seg", "turn_in")]
+                ("Start by", "seg", "hold"), ("Bend hold", "seg", "bend_hold"), ("Turn-in", "seg", "turn_in"),
+                ("Lane width", "seg", "lane_width"), ("Sideways", "seg", "sideways"),
+                ("Hold lock", "seg", "hold_lock"), ("Inside chk", "seg", "inside_check")]
 
     def _options(self, key):
         """(value, text) choices of a segmented control."""
@@ -77,6 +89,14 @@ class Panel:
             return [(v, "off" if not v else f"{v:g} s") for v in BEND_HOLD]
         if key == "turn_in":
             return [(v, "off" if not v else f"{v:g} cm") for v in TURN_IN]
+        if key == "lane_width":
+            return [(v, "auto" if not v else f"{v:g} cm") for v in LANE]
+        if key == "sideways":
+            return [(v, "off" if not v else "keep turning") for v in SIDEWAYS]
+        if key == "hold_lock":
+            return [(v, "full" if v >= 100 else f"right {v:g}%") for v in HOLD_LOCK]
+        if key == "inside_check":
+            return [(v, "off" if not v else "on") for v in INSIDE]
         return []
 
     def _value_text(self, key):

@@ -136,3 +136,81 @@ def test_bend_hold_ends_after_its_time():
     drive(c, state(arc(9.0)), 40)
     drive(c, state(None, road=False), 40)                          # 1.6 s lost: longer than the hold
     assert not c.holding
+
+
+def sideways(direction: float, length: float = 0.3) -> np.ndarray:
+    """A line that starts in front of the car and runs off across the view (-1 left, +1 right)."""
+    s = np.arange(0.0, length, 0.01)
+    return np.stack([direction * s, 0.08 + 0.15 * s], axis=1)
+
+
+def test_sideways_lines_after_a_lock_keep_turning_the_bend_way():
+    """Full right into a bend, then the line runs across the view to the left (the car has
+    turned across the road): keep turning right, slowly, instead of following it left."""
+    c = Controller(ControllerConfig(sideways_deg=60.0))
+    wheel, _ = drive(c, state(arc(12.0)), 40)
+    assert wheel > 85                                               # locked right
+    wheel, speed = c.step(state(sideways(-1.0)))
+    assert wheel == 100.0 and c.sideways and speed <= c.cfg.sideways_speed
+    wheel, _ = drive(c, state(arc(0.0)), 3)                         # the line ahead again
+    assert not c.sideways
+
+
+def test_sideways_lines_are_followed_when_off_or_without_a_recent_lock():
+    off = Controller(ControllerConfig())                            # off by default
+    drive(off, state(arc(12.0)), 40)
+    wheel, _ = drive(off, state(sideways(-1.0)), 10)
+    assert wheel < 50 and not off.sideways
+    on = Controller(ControllerConfig(sideways_deg=60.0))
+    drive(on, state(arc(0.0)), 40)                                  # straight: no lock
+    wheel, _ = drive(on, state(sideways(-1.0)), 10)
+    assert wheel < 50 and not on.sideways
+
+
+def test_sideways_keeps_turning_at_most_its_time():
+    c = Controller(ControllerConfig(sideways_deg=60.0, sideways_max_frames=10))
+    drive(c, state(arc(12.0)), 40)
+    n = sum(1 for _ in range(30) if (c.step(state(sideways(-1.0))), c.sideways)[1])
+    assert n == 10
+
+
+def test_softer_hold_lock_on_right_turns_only():
+    c = Controller(ControllerConfig(bend_hold_s=2.0, hold_right_wheel=85.0))
+    drive(c, state(arc(9.0)), 40)
+    wheel, _ = c.step(state(None, road=False))
+    assert wheel == 85.0 and c.holding                              # right: the softer lock
+    c = Controller(ControllerConfig(bend_hold_s=2.0, hold_right_wheel=85.0))
+    drive(c, state(arc(-9.0)), 40)
+    wheel, _ = c.step(state(None, road=False))
+    assert wheel == 0.0 and c.holding                               # left: still full lock
+
+
+def test_inside_check_no_lock_when_already_inside_the_bend():
+    """Turning right with the line last seen 5 cm to the LEFT (the car is cutting inside),
+    then lost: no full lock and no hold - it keeps its steering. On the line: the usual lock."""
+    inside = Controller(ControllerConfig(bend_hold_s=2.0, inside_check_m=0.035))
+    wheel_before, _ = drive(inside, state(arc(9.0)), 40)
+    assert wheel_before > 75
+    inside._last_off = -0.05                                        # the line was off to the left (outside)
+    wheel, _ = inside.step(state(None, road=False))
+    assert not inside.holding and wheel == wheel_before
+    on_line = Controller(ControllerConfig(bend_hold_s=2.0, inside_check_m=0.035))
+    drive(on_line, state(arc(9.0)), 40)
+    wheel, _ = on_line.step(state(None, road=False))
+    assert wheel == 100.0 and on_line.holding
+
+
+def test_inside_check_records_where_the_line_was():
+    c = Controller(ControllerConfig())
+    drive(c, state(arc(0.0) + [0.03, 0.0]), 10)
+    assert abs(c._last_off - 0.03) < 0.005
+
+
+def test_sideways_ignores_a_brief_lock():
+    """One or two full-lock frames (a road guess, a swerve) do not make a lock for the
+    sideways rule: the line running off the other way is just followed."""
+    c = Controller(ControllerConfig(sideways_deg=60.0))
+    drive(c, state(arc(0.0)), 20)
+    drive(c, state(arc(-9.0)), 2)                                   # a brief swerve left
+    wheel, _ = c.step(state(sideways(+1)))
+    assert not c.sideways and wheel > 50

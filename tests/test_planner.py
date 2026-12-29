@@ -74,3 +74,18 @@ def test_slower_before_a_bend_the_car_cannot_take():
     v_straight = Planner().plan(state_with_road(straight, 0.10), straight, 40).speed
     p = Planner().plan(state_with_road(sharp, 0.06), sharp, 40)
     assert p.too_sharp and p.speed < v_straight
+
+
+def test_lane_width_caps_the_corridor_where_two_lanes_look_like_one():
+    """Two lanes side by side seen as one 22 cm road (course 3): with the lane's real width
+    (11 cm) the plan stays within its own lane, however wide the map says the road is."""
+    from control.planner import PlannerConfig
+    guide = bend(6.0)
+    st = state_with_road(guide, 0.11)                       # a 22 cm "road"
+    wide = Planner().plan(st, guide, 30)
+    pl = Planner(PlannerConfig(lane_width_m=0.11))
+    capped = pl.plan(st, guide, 30)
+    room = 0.11 / 2 - pl.cfg.car_half_width_m - pl.cfg.margin_m
+    assert max(wide.left.max(), wide.right.max()) > room + 0.02    # without the cap: into the other lane
+    assert capped.left.max() <= room + 1e-9 and capped.right.max() <= room + 1e-9
+    assert pl.road_half == 0.055                                    # fixed, not learned from the map

@@ -45,6 +45,12 @@ class PlannerConfig:
     # width - margin) of room - a sharp corner is taken wide even with one border out of view.
     # (The dotted line's own corners are tighter than the car can turn: 5-6 cm against 11.)
     known_road_width_m: float | None = None
+    # A cap on the road's width (course 3: the road coming back runs right alongside, with only
+    # a thin solid line between them, and the camera sees one wide road - the racing line then
+    # cut a corner into the other lane, 20261229_133844). The plan stays within
+    # (width/2 - the car's half width - margin) of the guide line, whatever the map says, and
+    # the road guess keeps to the car's own lane of a stretch twice as wide. None = off.
+    lane_width_m: float | None = None
     # A sharp bend at the end of the view: the corner goes on past it (the boards' sharp corners
     # turn ~90 deg). The guide is extended along the rest of the corner and a straight after it,
     # so the racing line can take the whole corner wide - not only its first few cm. The camera
@@ -137,6 +143,8 @@ class Planner:
         self.set_car(c.max_steer_deg, c.max_steer_left_deg)
         self.road_half = (c.known_road_width_m / 2 if c.known_road_width_m   # learned from trusted corridors
                           else c.road_half_default_m)
+        if c.lane_width_m:
+            self.road_half = c.lane_width_m / 2
 
     def set_car(self, right_deg, left_deg=None):
         """The sharpest turns the car can make, each side (+ curvature = right)."""
@@ -186,6 +194,8 @@ class Planner:
         side_free = c.corridor_default_m
         if c.known_road_width_m:
             side_free = max(side_free, c.known_road_width_m / 2 - c.car_half_width_m - c.margin_m)
+        if c.lane_width_m:
+            side_free = min(side_free, self._lane_room())
         default = np.full(n, side_free)
         if st.drivable is None or st.bev_grid is None:
             return default, default.copy(), False
@@ -223,12 +233,18 @@ class Planner:
         # a seen edge always counts, even if closer than the default.
         left = np.where(trusted, left - c.margin_m, np.minimum(np.nan_to_num(left, nan=side_free), side_free))
         right = np.where(trusted, right - c.margin_m, np.minimum(np.nan_to_num(right, nan=side_free), side_free))
-        left = np.clip(left, 0.0, c.corridor_max_m)
-        right = np.clip(right, 0.0, c.corridor_max_m)
-        if trusted.mean() > 0.5:   # remember how wide the road is (for the road guide)
+        top = min(c.corridor_max_m, self._lane_room()) if c.lane_width_m else c.corridor_max_m
+        left = np.clip(left, 0.0, top)
+        right = np.clip(right, 0.0, top)
+        if trusted.mean() > 0.5 and not c.lane_width_m:   # remember how wide the road is (for the road guide)
             half = float(np.median((left + right)[trusted])) / 2 + c.margin_m + c.car_half_width_m
             self.road_half += 0.2 * (half - self.road_half)
         return left, right, bool(trusted.mean() > 0.5)
+
+    def _lane_room(self) -> float:
+        """How far the plan may go either side of the guide line in a road lane_width_m wide."""
+        c = self.cfg
+        return max(0.0, c.lane_width_m / 2 - c.car_half_width_m - c.margin_m)
 
     # Guide line from the road (no dashed line) ----------------------------------
     def road_guide(self, st: TrackState, heading: float = 0.0) -> np.ndarray | None:
@@ -287,6 +303,10 @@ class Planner:
                 if span[hi] - span[lo] + 2 * c.car_half_width_m > c.max_road_width_m:
                     break                                       # implausibly wide: map unreliable
                 off = 0.5 * (span[lo] + span[hi])
+                if c.lane_width_m and span[hi] - span[lo] + 2 * c.car_half_width_m > 1.5 * c.lane_width_m:
+                    # Two lanes side by side seen as one road: keep to the lane nearer to
+                    # the car's own path (q), along that lane's outer edge.
+                    off = span[lo] + half_in if abs(span[lo]) <= abs(span[hi]) else span[hi] - half_in
             elif left_edge:
                 off = span[lo] + half_in
             elif right_edge:

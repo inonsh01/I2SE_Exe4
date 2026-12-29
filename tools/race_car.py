@@ -437,6 +437,19 @@ def main():
     ap.add_argument("--bend-hold", type=float, default=0.0, metavar="S",
                     help="lost the line while locked into a bend: keep full lock, slowly (--bend-hold-speed), "
                          "until the line is back, for at most S seconds (try 2; 0 = off)")
+    ap.add_argument("--lane-width", type=float, default=0.0, metavar="CM",
+                    help="the road's real width (course 3: 11): the plan never goes past it, even where the "
+                         "camera sees two lanes as one road, and of two dashed lines a lane apart the line "
+                         "finder takes the one in the car's own lane. 0 = as the camera sees it (default)")
+    ap.add_argument("--sideways", type=float, default=0.0, metavar="DEG",
+                    help="just after a full lock into a bend, the line in front runs across the view the other "
+                         "way (more than DEG): keep turning the bend's way. 0 = off (default); the window's 'on' = 60")
+    ap.add_argument("--hold-lock", type=float, default=100.0, metavar="WHEEL",
+                    help="Wheel %% of a bend hold (and lost-in-a-bend lock) on a RIGHT turn: 100 = full lock "
+                         "(default); 85 = softer, for 90 deg corners the car would cut. Left turns: always full")
+    ap.add_argument("--inside-check", type=float, default=0.0, metavar="CM",
+                    help="lost the line while already this far inside it on the bend's side: no lock and no "
+                         "hold, keep the steering (the car is cutting the bend). 0 = off (default); the window's on = 3.5")
     ap.add_argument("--bend-hold-speed", type=float, default=18.0, help="Speed %% while holding a bend (default 18)")
     ap.add_argument("--first-lap-speed", type=float, default=MIN_MOVE + 1,
                     help="Speed %% cap for the first lap (default: just above the slowest the car moves; "
@@ -487,6 +500,19 @@ def main():
     driver.first_lap_speed = args.first_lap_speed or None
     driver.ctrl.cfg.corner_lead_m = args.turn_in / 100
     driver.ctrl.cfg.bend_hold_s, driver.ctrl.cfg.bend_hold_speed = args.bend_hold, args.bend_hold_speed
+
+    def set_lane_width(cm):
+        pl = driver.ctrl.planner
+        pl.cfg.lane_width_m = cm / 100 if cm > 0 else None
+        driver.perc.cfg.lane_width_m = pl.cfg.lane_width_m      # the line finder keeps to the car's own lane
+        driver.perc.cfg.path_min_radius_m = 0.05 if cm > 0 else 0.0   # and doesn't kink onto the next lane's line
+        pl.road_half = cm / 200 if cm > 0 else (pl.cfg.known_road_width_m / 2 if pl.cfg.known_road_width_m
+                                                  else pl.cfg.road_half_default_m)
+
+    set_lane_width(args.lane_width)
+    driver.ctrl.cfg.sideways_deg = args.sideways
+    driver.ctrl.cfg.hold_right_wheel = args.hold_lock
+    driver.ctrl.cfg.inside_check_m = args.inside_check / 100
     if driver.ctrl.memory is not None:
         driver.ctrl.memory.cfg.race_line = args.race_line
 
@@ -501,7 +527,8 @@ def main():
 
     pick_course_map()
     settings = Settings(course=course, direction=args.dir, max_speed=args.max_speed, laps=args.laps, hold=hold,
-                        bend_hold=args.bend_hold, turn_in=args.turn_in)
+                        bend_hold=args.bend_hold, turn_in=args.turn_in, lane_width=args.lane_width,
+                        sideways=args.sideways, hold_lock=args.hold_lock, inside_check=args.inside_check)
 
     def apply_setting(key):
         """A setting changed in the panel (or by a key): make the run use it."""
@@ -523,6 +550,16 @@ def main():
         elif key == "turn_in":
             args.turn_in = settings.turn_in
             driver.ctrl.cfg.corner_lead_m = settings.turn_in / 100
+        elif key == "lane_width":
+            args.lane_width = settings.lane_width
+            set_lane_width(settings.lane_width)
+        elif key == "sideways":
+            args.sideways = driver.ctrl.cfg.sideways_deg = settings.sideways
+        elif key == "hold_lock":
+            args.hold_lock = driver.ctrl.cfg.hold_right_wheel = settings.hold_lock
+        elif key == "inside_check":
+            args.inside_check = settings.inside_check
+            driver.ctrl.cfg.inside_check_m = settings.inside_check / 100
 
     out_dir = os.path.join(args.out, time.strftime("race_car_%Y%m%d_%H%M%S"))
     os.makedirs(out_dir)
@@ -542,7 +579,7 @@ def main():
     car.steer_reach = LEFT_REACH                       # see to_car_wheel
     video = CarVideo(args.source, size=SIZE)
     pygame.init()
-    win_h = max(SIZE[1], 400)
+    win_h = max(SIZE[1], 540)
     screen = pygame.display.set_mode((SIZE[0] + PANEL_W, win_h))
     pygame.display.set_caption("race car - click here")
     clock = pygame.time.Clock()
@@ -658,7 +695,8 @@ def main():
                 raw_w.write(frame)
                 over_w.write(view)
                 cw.writerow([f"{run_t:.3f}", k, f"{wheel:.1f}", f"{speed:.1f}", int(drive),
-                             "REMOTE" if manual is not None else driver.ctrl.state, st.line_source, f"{st.line_conf:.2f}",
+                             "REMOTE" if manual is not None else driver.ctrl.state + ("+SIDEWAYS" if driver.ctrl.sideways else ""),
+                             st.line_source, f"{st.line_conf:.2f}",
                              len(driver.lap_times), course])
                 k += 1
             car.allow_reverse = remote                 # self-driving can never reverse

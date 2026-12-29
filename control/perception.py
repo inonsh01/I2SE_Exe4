@@ -96,6 +96,11 @@ class PerceptionConfig:
     path_mode: bool = True
     path_step_m: tuple = (0.015, 0.13)   # distance between consecutive dashes in a chain
     path_max_turn_deg: float = 50.0      # direction change allowed from one dash to the next
+    # No bend in the chain tighter than this (0 = no limit): turning X deg needs a step of at
+    # least X rad x this. Course 3: where the inner road's dashed line curves next to the
+    # car's own, the chain kinked across onto it in a 2-3 cm step (a ~2.5 cm radius - no road
+    # bends like that) and the car followed it into the inner lane (20261229_141836).
+    path_min_radius_m: float = 0.0
     path_seed_max_y_m: float = 0.35      # a chain starts at a dash this close to the car
     path_back_max_m: float = 0.30        # extend the chain back toward the car at most this much
     # A regular dash pattern (equal spacing) is strong evidence of a real dashed
@@ -142,6 +147,18 @@ class PerceptionConfig:
     solid_check_max_y_m: float = 0.30
     solid_check_min_m: float = 0.08
     prior_gate_m: float = 0.04      # a new line far from the previous one needs strong evidence
+    # Two dashed lines in view, a lane apart (course 3: the road coming back runs alongside).
+    # With the road's width known, a line in the car's own lane (near part within
+    # own_lane_frac x width of straight ahead) wins over one off to the side (more than
+    # other_lane_frac x width), unless that one is much stronger (own_lane_min_share of its
+    # score). Coming out of a corner, the previous line (which the choice favours) can sit
+    # nearer the other lane's line: the car then followed it into the other lane
+    # (20261229_134903). None = off.
+    lane_width_m: float | None = None
+    own_lane_frac: float = 0.4
+    other_lane_frac: float = 0.75
+    own_lane_min_share: float = 0.3
+    own_lane_y_m: float = 0.12      # where across-the-view offsets are compared
     smooth_alpha: float = 0.5       # weight of the new measurement
     hold_frames: int = 8            # keep the last line this long when it disappears
     lookahead_m: float = 0.30       # where curvature is reported
@@ -368,6 +385,7 @@ class Perception:
             return (res < c.inlier_m) & (~oriented | (sin < sin_max)), res
 
         best, best_key = None, None
+        own, own_key, best_x = None, None, 0.0
         for it in range(c.ransac_iters):
             # Alternate straight lines (2 dashes) and curves (3 dashes). Three points
             # always fit some curve exactly, so on a tie the straight line wins.
@@ -387,12 +405,37 @@ class Perception:
                 if dev > c.prior_gate_m:
                     score *= 0.5
             key = (score, -res[inl].mean() if inl.any() else 0)
+            x_near = float(np.polyval(poly, c.own_lane_y_m))
             if best_key is None or key > best_key:
-                best, best_key = inl, key
+                best, best_key, best_x = inl, key, x_near
+            if c.lane_width_m and abs(x_near) < c.own_lane_frac * c.lane_width_m and inl.sum() >= c.min_dashes \
+                    and (own_key is None or key > own_key):
+                own, own_key = inl, key
+        if self._prefer_own_lane(best_x, best_key, own_key):
+            best = own
         if best is None or best.sum() < c.min_dashes:
             return None, None, None
         poly, rms = _fit_poly(Y[best], X[best])
         return poly, best, rms
+
+    def _prefer_own_lane(self, best_x, best_key, own_key) -> bool:
+        """Take the best line in the car's own lane instead of the best line overall?"""
+        c = self.cfg
+        return bool(c.lane_width_m and own_key is not None and best_key is not None
+                    and abs(best_x) > c.other_lane_frac * c.lane_width_m
+                    and own_key[0] >= c.own_lane_min_share * best_key[0])
+
+    @staticmethod
+    def _x_at(P: np.ndarray, y: float) -> float:
+        """A chain's offset across the view (X) where it is y ahead: at its nearest point
+        if it starts farther ahead, extended straight back along its first step."""
+        if len(P) == 1 or P[0, 1] <= y:
+            i = int(np.argmin(np.abs(P[:, 1] - y)))
+            return float(P[i, 0])
+        d = P[1] - P[0]
+        if abs(d[1]) < 1e-6:
+            return float(P[0, 0])
+        return float(P[0, 0] + (y - P[0, 1]) * d[0] / d[1])
 
     def _fit_path(self, pts, dirs, elongs, prior_path, strong=None):
         """Chain dashes into a path: start at a dash near the car, repeatedly step to
@@ -412,6 +455,7 @@ class Perception:
         if prior_path is not None and len(prior_path):
             seeds.sort(key=lambda i: float(np.min(np.hypot(*(prior_path - pts[i]).T))))
         best, best_score = None, -1.0
+        own, own_score, best_x = None, None, 0.0
         for sd in seeds:
             p = pts[sd]
             d = dirs[sd].copy() if oriented[sd] else p / max(np.hypot(*p), 1e-6)
@@ -425,7 +469,10 @@ class Perception:
                 u = v / np.maximum(L, 1e-9)[:, None]
                 cosang = u @ d
                 axis_sin = np.abs(u[:, 0] * dirs[:, 1] - u[:, 1] * dirs[:, 0])
-                ok = ((L > c.path_step_m[0]) & (L < c.path_step_m[1]) & (cosang > cos_turn)
+                turn_ok = cosang > cos_turn
+                if c.path_min_radius_m > 0:
+                    turn_ok &= cosang > np.cos(np.minimum(L / c.path_min_radius_m, np.pi))
+                ok = ((L > c.path_step_m[0]) & (L < c.path_step_m[1]) & turn_ok
                       & (~oriented | (axis_sin < sin_axis)) & ~used)
                 if not ok.any():
                     break
@@ -445,8 +492,13 @@ class Perception:
             if prior_path is not None and len(prior_path):
                 if np.min(np.hypot(*(prior_path - pts[chain[0]]).T)) > c.prior_gate_m:
                     score *= 0.5
+            x_near = self._x_at(pts[chain], c.own_lane_y_m)
             if score > best_score:
-                best, best_score = chain, score
+                best, best_score, best_x = chain, score, x_near
+            if c.lane_width_m and abs(x_near) < c.own_lane_frac * c.lane_width_m and (own_score is None or score > own_score):
+                own, own_score = chain, score
+        if self._prefer_own_lane(best_x, (best_score,), None if own_score is None else (own_score,)):
+            best = own
         if best is None:
             return None
 
