@@ -131,6 +131,8 @@ python tools/sim_drive.py                                  # drive the simulator
 
 ## Results
 
+**Most of the successful runs were on course 2** (the pink course below). All the results in this table are from it.
+
 **Real car** (pink course, 2026-12-27; speed 22–25%):
 
 | What | Result |
@@ -141,6 +143,11 @@ python tools/sim_drive.py                                  # drive the simulator
 | Cleanest run | 2 laps (15.1, 14.1 s), on the dashed line 99% of the time |
 | Runs with 3 or more laps | 4 |
 
+**Course 3** (the pink serpentine, 2026-12-29; speed 20%) is much harder: two lanes side by side, separated only by
+a thin line, with U-turns about as tight as the car can turn. The car drove whole laps there (about 12 s each), but
+in most runs it left the track or moved into the next lane at some point. The run settings for it (lane width,
+bend hold, sideways, hold lock) are in the race window.
+
 **Simulator:** 12 generated tracks (bends down to a 6 cm radius) and photo-traced copies of the real courses. On the
 generated tracks: 0 off-track on all 12, 57 laps in total in one 60 s race each. Full log: [docs/testing.md](docs/testing.md).
 
@@ -148,6 +155,8 @@ generated tracks: 0 off-track on all 12, 57 laps in total in one 60 s race each.
 
 - **The sharpest right corner is at the edge of what the car can turn.** It sometimes turns in a little late and
   runs wide, mostly the first time it meets that corner.
+- **Course 3 works only sometimes.** On its U-turns and where the two lanes run close together, the car can lose
+  its line or follow the other lane's dashed line. Its lap counter also recognises the start too late there.
 - **A floor that looks like the board** (for example light tiles) can be taken for road, which confuses the steering
   in corners. A plain, different-looking floor works best.
 - **Below about 20% speed the car barely moves**, so there is little room to go slower in tight bends.
