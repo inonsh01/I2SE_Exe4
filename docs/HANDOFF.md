@@ -1,7 +1,7 @@
-# Handover: where the real car stands (2026-12-24)
+# Handover: where the real car stands (2026-12-29)
 
 Start here if you continue the work. Goal: as many laps as possible in one minute without leaving the road, on **any**
-track. The pink board is only an example.
+track.
 
 ## Get it running
 
@@ -10,76 +10,96 @@ git clone https://github.com/inonsh01/I2SE_Exe4.git
 cd I2SE_Exe4
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m pytest tests          # everything passes, 1 expected failure
-.venv/bin/python tools/car_race.py --sim  # try it without the car
+.venv/bin/python -m pytest tests          # ~118 tests, ~3 min; one known failure (below)
+.venv/bin/python tools/race_sim.py        # a 60 s race in the simulator, no car needed
 ```
 
 With the car: join its WiFi (no internet there), put it on the road, then:
 
 ```bash
-.venv/bin/python tools/car_race.py
+.venv/bin/python tools/race_car.py         # the race window: pick course, speed, laps..., then START
+.venv/bin/python tools/race_car.py --web   # also watch and drive it from a phone
 ```
 
-Click the video window. SPACE starts, SPACE again is the emergency stop, Q quits. It stops by itself after a minute.
-Every run is saved in `recordings/` (original video, overlay video, CSV, summary). That folder is **not in git**:
-the videos show people, and this repository is public. Ask for the existing ones directly.
+Every setting is in the window's panel, and SPACE stops the run. Every run is saved in
+`recordings/race_car_<date>_<time>/`: `raw.mp4`, `overlay.mp4`, `run.csv`, `result.json` (laps, times, settings),
+`map.png`. That folder is **not in git**: the videos show people, and this repository is public.
+
+**Course 3 settings** (the best so far):
+
+```bash
+.venv/bin/python tools/race_car.py --course 3 --max-speed 20 --bend-hold 1.5 --lane-width 11 --sideways 60 --hold-lock 85
+```
 
 ## Branches
 
-Everything here is in `main`. Start a new branch from it, or merge it into yours.
+`main` and `tzoofe-dev` are the same (2026-12-29). Start a new branch from `main`.
 
-`tzoofe-dev` has a second driver for the real car (`tools/race_car.py`, built on the older controller), a keyboard
-remote and start point detection. It is not merged. Merging `main` into it conflicts in `sim/track.py` and
-`sim/vehicle.py`. Still to decide: which driver to continue with. Run both on the white board and compare; the start
-point detection is useful either way, since laps are only estimated here.
+## The driver
 
-## What works
+`tools/race_car.py` is the race driver: `control/perception.py` (dashed line + drivable road), `control/planner.py`
+(corridor and racing line), `control/controller.py` (Pure Pursuit and the driving states), `control/start_point.py`
+(laps from the start view), `tools/race_panel.py` (the settings panel). `tools/car_race.py` +
+`control/edge_driver.py` is a second driver (a map of the road edges + a path search); it was not developed further.
 
-- Live video, commands, emergency stop, recording.
-- Finding the road at the start (3-5 frames) and following it, on the pink board and on a white board.
-- **White board: two laps by itself, about 13 s each** (`car_race_20261224_155852`, stopped by hand after 36 s).
+## Results on the real car
 
-## What does not work yet
+| Course | Runs | Runs with a counted lap | Laps counted | Runs with 3+ laps |
+|---|---|---|---|---|
+| 2, the pink course (2026-12-27) | 49 | 20 | 33 | 4 |
+| 3, the pink serpentine (2026-12-27, 12-29) | 30 | 5 | 6 | 0 |
 
-- **No clean lap.** On the white board the car went over the outer line in right bends and came back. On the pink
-  board it leaves the road at the first or second bend.
-- Why: at full right it turns with a 12-13.5 cm radius, and the driver assumed 10. It turned in too late.
-- The driver now uses the true numbers, but **this version has not been driven on the real car**. All the drives above
-  were with the version before it. In the simulator, with the true numbers, it still leaves the pink board in some runs.
-- The pink board may be too tight for this car: by calculation the body passes the line by about 3 mm even on the
-  best possible lap. That is within the measuring error, so it is a warning and not a proof.
-- The drive weaves on straights: hard right, then hard left. It then reaches a bend pointing outward.
+**Course 2 is where it works:** 3 laps in a row by itself (11.2, 10.5, 8.2 s) at 22–25%.
 
-## Next steps, in this order
+**Course 3 works only sometimes.** Its two lanes run side by side, split only by a thin line, and its U-turns are
+about as tight as the car turns. The overhead videos show whole laps of about 12 s, but in most runs the car leaves
+the track or moves into the next lane at some point.
 
-1. **Drive this version on the white board** and look at the right bends in `overlay.mp4`.
-2. **Measure stronger steering to the right** (not done yet, 5 minutes, needs a ruler):
-   `.venv/bin/python tools/car_drive_test.py --right`. To the left it took the radius from 24 to 20 cm. Stop at once if
-   the steering buzzes. If it helps, set `STEER_REACH_RIGHT` and the right side of `STEER_CURVATURE` in
-   `control/real_car.py`; the driver and the simulator both read them from there.
-3. Calm the weaving on straights (`steer_change_cost` in `control/edge_driver.py`; raising it alone did not give
-   fewer exits in the simulator).
-4. Only after clean laps: raise the speed (`--speed`, now 28).
+## Course 3: what was found and what was built (2026-12-29)
 
-Drive so that the U-turns are **to the right**: the car turns much wider to the left (20 cm).
+All of it is off by default (course 2 is unchanged) and set in the window or on the command line.
+
+| Problem seen in a run | Setting | What it does |
+|---|---|---|
+| The camera sees two lanes as one road; the plan swung across both | Lane width 11 cm (`--lane-width`) | The plan never goes wider than the real road |
+| After a corner the line finder took the next lane's dashed line | (with Lane width) | Of two lines a lane apart, the one in the car's own lane wins |
+| The dash chain stepped across onto the next lane's line where it curves in alongside | (with Lane width) | The chain may not bend tighter than 5 cm |
+| In a U-turn the next straight's lines run across the view and pulled the car out | Sideways (`--sideways 60`) | After a lock held 4+ frames, keep turning the bend's way |
+| A full-right hold cut the 90° corners over the inside line | Hold lock right 85% (`--hold-lock 85`) | A softer hold on right turns; left stays full |
+| The same, when the car is already inside the line | Inside check (`--inside-check 3.5`) | No lock then; tested only in unit tests |
+| A 2 s hold after the left U-turn was too long for the next right bend | Bend hold 1 / 1.5 / 2 s | 1.5 s covers every right U-turn seen |
+
+Measured from the recordings (the room turning above the horizon): in a bend hold at 18% the car turns right at
+about **110°/s** and left at only about **50°/s**.
+
+## Still open
+
+1. **Course 3's lap counter** sees the start too late or not at all (a 12 s lap was logged as 16.4 s, or not at all).
+   The distance and turn estimates drift there; see `control/start_point.py`.
+2. **Course 3, the left U-turn** that is followed at once by a right bend: the car's left turn is too slow for it.
+   The next idea is to use the course map, which knows that the right bend comes next.
+3. **Course 3, the top-left corner and after the start:** the line finder still sometimes sees the other lane's line
+   crossing in front of the car.
+4. `tests/test_race_car.py::test_laps_without_a_start_line_in_the_simulator` fails, and it already did before the
+   course 3 work.
+5. **The car did not move at all (2026-12-29 15:00)** even with Remote at 100%, while the camera worked. The code that
+   sends the commands did not change. Check the car's battery and the camera module's plug, then test with
+   `tools/car_command_test.py` (wheels off the ground).
+6. For the assignment: a recorded live demo, and the conclusions document.
 
 ## Where things are
 
 | File | What |
 |---|---|
-| `control/real_car.py` | Every measured number of the car, in one place |
-| `control/edge_driver.py` | The real car's driver: map of the edges, path search, commands |
-| `control/background_turn.py` | How much the car turned, from the room above the horizon |
-| `control/perception.py` | Finds the dashed line and the road |
-| `tools/car_race.py` | The one-minute run |
-| `sim/` | The simulator; `real_vehicle()` and `real_camera()` are our car |
+| `tools/race_car.py` | The race driver and its window |
+| `tools/race_panel.py` | The window's settings panel |
+| `control/perception.py` | The dashed line and the drivable road |
+| `control/planner.py` | Corridor, racing line, speed |
+| `control/controller.py` | Steering and speed, driving states, bend hold, sideways |
+| `control/start_point.py` | Laps: recognising the start view |
+| `control/course_map.py` | Course maps traced from photos (`courses/`) |
+| `control/real_car.py` | Every measured number of the car |
+| `webapp/` | The phone web app |
+| `sim/` | The simulator |
 | [calibration.md](calibration.md) | All measurements and how they were made |
 | [testing.md](testing.md) | Tests and simulator results |
-
-`control/controller.py` and `control/planner.py` are the older driver. The web app still uses it, with the simulator only.
-
-## Still missing for the assignment
-
-- The web app driving the real car with the new driver.
-- Laps on screen are only an estimate (total turning / 360°): there is no start line detection.
-- Recorded one-minute races, the class demo, the conclusions document.

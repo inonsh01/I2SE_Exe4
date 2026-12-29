@@ -1,7 +1,7 @@
 # Software Requirements Specification (SRS)
 ## The Amazing Race – Autonomous FPV RC Car
 
-Version 0.5 (draft) · Structure based on [Hebrew Wikipedia – SRS](https://he.wikipedia.org/wiki/SRS) (IEEE 830 style)
+Version 1.0 (2026-12-29; status of every requirement in 3.9) · Structure based on [Hebrew Wikipedia – SRS](https://he.wikipedia.org/wiki/SRS) (IEEE 830 style)
 
 ---
 
@@ -24,6 +24,8 @@ document is the agreed basis for design, implementation, testing and acceptance.
 | **Lap memory** | Ordered list of track segments learned on lap 1 |
 | **Frame source / command sink** | Where frames come from / commands go: real car, simulator, or video file |
 | **P0 / P1 / P2** | Priority: critical / needed to compete well / nice to have |
+| **Course** | A known track, with a map traced from a photo (`courses/`); course 0 = unknown track |
+| **Bend hold** | Keeping the wheel locked into a bend for a short time after the line is lost there |
 
 ### 1.2 Background
 Course assignment Ex4. All teams use the lecturer's shared WiFi FPV RC car.
@@ -70,7 +72,7 @@ command-sink interfaces, so perception and control never know which one is in us
 
 | Interface | Details |
 |---|---|
-| User | Smartphone web app (start / stop / emergency stop, live overlay); laptop overlay window; one CLI command per action |
+| User | Laptop race window: live overlay + a settings panel (course, direction, speed cap, laps, start mode, course 3 settings; START / STOP / NEW RUN, Remote, Quit); smartphone web app (start / stop / emergency stop, live overlay); one CLI command to start |
 | Hardware | Lecturer's FPV car (no extra sensors); laptop with WiFi, no GPU; smartphone |
 | Software | Python 3.10+, OpenCV, NumPy; Windows / macOS / Linux |
 | Car video | RTSP `rtsp://172.16.11.1/live/ch00_1`, processed at 640×360, newest frame only |
@@ -128,6 +130,7 @@ command-sink interfaces, so perception and control never know which one is in us
 | FR-P11 | Estimate curvature ahead (straight / left / right, how sharp). | P1 |
 | FR-P12 | Detect the checkered start/finish line (black/white squares that alternate); it counts as road. | P1 |
 | FR-P13 | Fall back to edges when the center line is unreliable, and vice versa. | P1 |
+| FR-P16 | When the road's width is known and two dashed lines a lane apart are in view (lanes side by side), take the one in the car's own lane; the dash chain must not bend tighter than any road does. | P1 |
 
 ### 3.2 Control
 | ID | Requirement | P |
@@ -138,6 +141,8 @@ command-sink interfaces, so perception and control never know which one is in us
 | FR-C4 | All tuning parameters in one config file. | P0 |
 | FR-C5 | Racing line: cut toward the inside of corners, staying inside the edges with a margin. | P1 |
 | FR-C6 | Lap memory (`control/track_memory.py`): learn the track from the car's own motion; the checkered start line starts every lap; the map is trusted only after two laps of the same length (a false start line mid-lap is ignored); bends past the view come from the map; every stretch keeps a grip factor (up after a clean pass, down after trouble); a bend that does not match the map -> drive without it until the next start line. | P1 |
+| FR-C8 | When the road's real width is given, the planned corridor never goes past it, even where the camera sees two lanes as one road. | P1 |
+| FR-C9 | When the line is lost in a bend, keep turning that way for a set time (bend hold), with a configurable strength per side; keep turning when the lines ahead run across the view against the bend. | P1 |
 | FR-C7 | Learn the car (speed per Speed %, turning radius, steering trim, response time) from the camera while driving (ego-motion in the bird's-eye view); keep it between races (`--car-profile`). | P1 |
 
 ### 3.3 Simulator
@@ -166,6 +171,7 @@ command-sink interfaces, so perception and control never know which one is in us
 | FR-B2 | Perception benchmark on labeled real frames (3.5). | P0 |
 | FR-A1 | **Race mode is fully autonomous**: from start to stop, all steering and speed commands come from the controller; the human only starts, stops or triggers the emergency stop. | P0 |
 | FR-M1 | **Manual mode**: drive the car (or the simulator) from the keyboard, based on the starter code, mainly for development and calibration. | P1 |
+| FR-U1 | **One command** starts the race program; all race settings are chosen in its window and lock while the car drives; each run saves the settings it used. | P1 |
 | FR-M2 | Manual runs are recorded in the same format as autonomous runs (video, overlay video, CSV), so they can be used for calibration and testing. | P1 |
 
 ### 3.5 Performance requirements
@@ -221,7 +227,7 @@ recording, benchmark) · `webapp/`.
 | WAITING | Start, until the line is seen confidently for a few frames | Stand still (later: creep forward, only along a seen line) |
 | NORMAL | Line seen, good confidence | Control loop |
 | ROAD | Dashed line lost (e.g. inside a sharp bend), drivable road still seen ahead | Slow; plan along the middle of the seen road (the edges are the walls) |
-| LOST | Line missing or weak | Slow down, keep last heading, then crawl |
+| LOST | Line missing or weak | Lost in a bend: lock into the bend (bend hold). Otherwise slow down, keep last heading, then crawl |
 | OFF-TRACK | Little road near the car | Crawl forward, turning in the direction the track was going |
 | STOPPED | Not started, race over, emergency stop, error | Speed 0, wheel 50% |
 
@@ -235,3 +241,30 @@ recording, benchmark) · `webapp/`.
 | Recordings (video, overlay, CSV) | FR-L1 | Files in `recordings/` |
 | Smartphone web app, KISS | FR-W*, 3.6 | Demo |
 | ≥ 1 lap < 60 s on the real track | NFR-G1 | Live race + recorded demo |
+
+### 3.9 Status (2026-12-29)
+Done = built and shown on the real car or by the stated test. Partial = built, but it does not yet hold everywhere.
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| FR-P1–P11, FR-P13, FR-P14 | Done | Unit tests; real runs on white board, course 2 and course 3 |
+| FR-P12 checkered start line | Done (detection) | Courses without one use the start view instead (`control/start_point.py`) |
+| FR-P15 | Done | 12 generated tracks in the simulator benchmark |
+| FR-P16 own lane | Partial | Unit tests and replays of course 3 recordings; still loses its lane sometimes |
+| FR-C1–C5, FR-C7 | Done | Real car, course 2: 3 laps in a row |
+| FR-C6 lap memory | Done | Simulator; on course 3 the lap count drifts (see below) |
+| FR-C8, FR-C9 | Done | Unit tests; course 3 runs |
+| FR-S1–S6, FR-S8 | Done | `sim/`, [testing](testing.md) |
+| FR-S7 obstacles | Not done | P2, out of scope |
+| FR-R1, FR-R2, FR-O1, FR-O2, FR-L1 | Done | Every run in `recordings/` (not in git: the videos show people) |
+| FR-W1, FR-W2 | Done | Phone web app (`--web`), README screenshot |
+| FR-B1, FR-B2 | Done | `tools/benchmark.py`, `tools/eval_perception.py` |
+| FR-A1, FR-M1, FR-M2, FR-U1 | Done | Race window; Remote mode records like a race |
+| NFR-T1 | Done | 13–18 ms per frame on the laptop (`result.json`) |
+| NFR-G1 pass: 1 lap < 60 s, 0 off-track | **Done on course 2** | 3 laps in a row by itself, 11.2 / 10.5 / 8.2 s; laps 2+ faster than lap 1 |
+| NFR-G1 on course 3 | Partial | Whole laps of about 12 s, but 5 of 30 runs counted a lap and most left the track at some point |
+| NFR-A1–A3 | Partial | Measured in the simulator against ground truth (`tools/eval_perception.py`); the real videos have no labels, only detection rates (0% false lines on videos without a track) |
+
+**Real runs:** course 2, 49 runs: 20 counted a lap, 33 laps in all, 4 runs with 3 or more. Course 3, 30 runs:
+5 counted a lap, 6 laps in all. Course 3's lap counter also recognises the start too late. Open work:
+[HANDOFF](HANDOFF.md).

@@ -172,6 +172,19 @@ Perception's dash size limits are wide (0.8-10 cm) so they do not depend on
 these numbers; the simulator's `dark_mat` dash length (2.2 cm) could be raised
 to ~4 cm once measured with a ruler.
 
+## Turning in a bend hold, course 3 (2026-12-29)
+
+Measured from the recordings by how the room above the horizon turns (`control/background_turn.py`), while the
+car was held at full lock at Speed 18%:
+
+| Side | Turned | In | Rate |
+|---|---|---|---|
+| Right | 161–178° | 1.4–1.7 s | about **110°/s** |
+| Left | 100° | 2.1 s | about **50°/s** |
+
+So a U-turn to the left takes about twice as long as one to the right. On course 3 the left U-turn is followed
+soon by a right bend, and a 2 s hold made the car miss it. The window's Bend hold therefore offers 1 and 1.5 s too.
+
 ## Learned by the car itself (control/car_model.py)
 
 While driving, the controller measures from the camera how the floor moves between

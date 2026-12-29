@@ -64,6 +64,30 @@ No ground truth, so two indirect measures:
 - **Videos without a track** (`demo1`, `demo2`, `starter_…`): any confident frame is a
   false detection. Must stay **0%**.
 
+## 4. The real car (`tools/race_car.py`)
+
+Every run saves `result.json` (laps, lap times, time per state, settings). Courses where the car was filmed from
+above were checked frame by frame against `overlay.mp4`, which is how the course 3 problems below were found.
+
+| Course | Runs (3 s or more driving) | Runs with a counted lap | Laps counted | Runs with 3+ laps |
+|---|---|---|---|---|
+| White board (2026-12-24, older driver) | 9 | 0 | 0 | 0 |
+| 1 (2026-12-27) | 3 | 1 | 2 | 0 |
+| 2, pink course (2026-12-27) | 49 | 20 | 33 | 4 |
+| 3, pink serpentine (2026-12-27, 12-29) | 30 | 5 | 6 | 0 |
+
+Best on course 2: 3 laps in a row, 11.2 / 10.5 / 8.2 s, off the road 0.6% of the time.
+
+**Course 3 changes (2026-12-29) were tested without the simulator**, at the team's choice:
+- unit tests for each rule (`tests/test_own_lane.py`, `tests/test_controller.py`, `tests/test_planner.py`);
+- **open-loop replays** of the recorded camera frames through perception and the controller, comparing a rule on and
+  off. These cannot show where the car would have gone, only what it would have seen and commanded;
+- then runs on the car.
+
+From the replays: the tight-bend limit on the dash chain removed the step onto the next lane's line (run
+20261229_141836) and cost at most 3 more frames without a line in about 500 on three good runs. Requiring a lock of
+4 frames stopped the two wrong "sideways" turns (141144, 141210) and kept the right one (135607).
+
 ## Baseline (2026-12-11, commit after the cleanup)
 
 Simulator, 12 tracks: 10 with 0 off-track; random6 2 and random9 4 off-track;

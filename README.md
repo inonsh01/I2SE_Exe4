@@ -16,7 +16,7 @@ sees. Wheel / Speed: the commands it sends. ([MP4](docs/media/one_lap.mp4); crop
 | ⏱️ **Best lap** | about 8 s for a 2.5 m lap |
 | 🎯 **On the dashed line** | 99% of the time in the cleanest run (2 laps) |
 | 🧪 **Simulator** | 12 generated tracks, 0 off-track, 57 laps in total (one 60 s race each) |
-| ✅ **Tests** | about 100 unit and closed-loop tests |
+| ✅ **Tests** | about 120 unit and closed-loop tests |
 
 *Course assignment Ex4 – Introduction to Software Engineering.*
 
@@ -94,7 +94,8 @@ python tools/car_race.py --sim                             # try it on the simul
 ```
 
 The race window shows the camera with the line it follows and a lap clock, and a settings panel: course,
-direction, speed cap, laps, start by button or by holding G, bend hold and turn-in, then START / STOP /
+direction, speed cap, laps, start by button or by holding G, bend hold and turn-in, the course 3 settings (lane
+width, sideways, hold lock, inside check), then START / STOP /
 NEW RUN (a fresh recording with the same settings), Remote and Quit. Settings lock while the car drives.
 
 <table><tr>
@@ -180,25 +181,26 @@ generated tracks: 0 off-track on all 12, 57 laps in total in one 60 s race each.
 
 | # | Task | Where |
 |---|---|---|
-| 1 | Problem, scope and requirements | this README, [SRS](docs/SRS.md) (v0.5, draft) |
+| 1 | Problem, scope and requirements | this README, [SRS](docs/SRS.md) (v1.0, with the status of every requirement) |
 | 2 | Review of existing simulators | [simulator review](docs/research/simulator-review.md) |
 | 3 | Our own FPV simulator, matched to the measured car and camera | `sim/` |
 | 4 | Autonomous driving in the simulator: perception, planner, controller | `control/`, `tools/race_sim.py` |
 | 5 | Overlay on real FPV video: the line (yellow) + Wheel % / Speed % | `tools/overlay_video.py` |
-| 6 | Benchmark and testing strategy, ~100 tests | [testing](docs/testing.md), `tests/`, `tools/benchmark.py` |
+| 6 | Benchmark and testing strategy, ~120 tests | [testing](docs/testing.md), `tests/`, `tools/benchmark.py` |
 | 7 | The real car: measured, then driving by itself (3 laps in a row on the pink course) | `tools/race_car.py`, [calibration](docs/calibration.md) |
 | 8 | Races recorded: camera video, overlay video, CSV | `recordings/` (not in git: the videos show people) |
 | 9 | Race window with a settings panel, and a phone web app | `tools/race_panel.py`, `webapp/` |
+| 10 | Course 3: keep to the car's own lane, bend hold 1–2 s, softer right hold, sideways lines | `control/`, [handover](docs/HANDOFF.md) |
 
 **Next**
 
 | # | Task | Why |
 |---|---|---|
-| 10 | Turn in on time at the sharpest right corners | the car still runs wide there sometimes, mostly the first time it meets the corner |
-| 11 | Course 3: the bend hold on the real car, and how tight the car turns left when slower | its two middle left bends are tighter than the car's left turn (~20 cm) |
-| 12 | Faster than 25% | every clean run so far was at 22–25% |
-| 13 | Recorded live demo in class | assignment |
-| 14 | Conclusions, and the SRS out of draft | assignment |
+| 11 | Course 3: count its laps reliably | its lap counter sees the start too late or not at all |
+| 12 | Course 3: the left U-turn followed at once by a right bend, from the course map | the car turns left at about half its right rate |
+| 13 | Turn in on time at the sharpest right corners | the car still runs wide there sometimes, mostly the first time it meets the corner |
+| 14 | Faster than 25% | every clean run so far was at 22–25% |
+| 15 | Recorded live demo in class, and the conclusions | assignment |
 
 ## Repository structure
 
