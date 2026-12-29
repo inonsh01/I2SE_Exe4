@@ -97,6 +97,26 @@ The race window shows the camera with the line it follows and a lap clock, and a
 direction, speed cap, laps, start by button or by holding G, bend hold and turn-in, then START / STOP /
 NEW RUN (a fresh recording with the same settings), Remote and Quit. Settings lock while the car drives.
 
+<table><tr>
+<td width="290"><img src="docs/media/web_app.png" width="270" alt="The phone web app during a race: live camera with the guide line, laps, lap times, Wheel and Speed, Stop"></td>
+<td>
+
+**The phone web app** (`--web`): join the car's WiFi and open the printed address. The phone shows
+
+- the live camera with the dashed line it follows (yellow) and the planned line, and the race clock
+- the laps, the lap being driven and the best lap
+- the Wheel % and Speed % the car is being sent
+- Start / Stop, a manual mode for testing, and an **emergency stop** that works from every phone
+- statistics: time per state, off-tracks, how tight the car turns
+
+One phone drives at a time; the others can watch. If the phone goes quiet for a second, the car stops.
+
+*Here: the real car on the pink course, 2 laps done (11.2 s and 10.5 s), the third on its way.
+The room above the board is blacked out.*
+
+</td>
+</tr></table>
+
 Every run is recorded under `recordings/`: the camera video, an overlay video and a CSV of
 `time, frame, wheel, speed, state, ...`. That folder is kept out of git because the videos show people.
 
